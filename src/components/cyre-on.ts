@@ -91,7 +91,11 @@ const preAnalyzeExecution = (
     // Single handler - disable multi-handler specific settings
     executionConfig._errorStrategy = 'continue' // Not applicable
     executionConfig._collectStrategy = 'last' // Not applicable
-    executionConfig._dispatchTimeout = undefined // Not applicable
+    // No DEFAULT timeout for a single handler (it is awaited directly, with
+    // no timer, on the fast path) - but a dispatchTimeout the channel
+    // declares itself is honoured. It used to be dropped here, so a hung
+    // handler hung cyre.call() forever even with dispatchTimeout set.
+    executionConfig._dispatchTimeout = action?.dispatchTimeout || undefined
   }
 
   return executionConfig
@@ -179,14 +183,11 @@ const addSingleSubscriber = (
         newHandlerCount
       )
 
-      // Update action with optimized execution configuration
-      const optimizedAction: IO = {
-        ...currentAction,
-        ...executionConfig
-      }
-
-      // Store optimized configuration for hot path access
-      io.set(optimizedAction)
+      // Patch the execution configuration onto the stored record IN PLACE.
+      // This used to store a fresh copy (io.set({...currentAction})), which
+      // left every reference to the previous record - a timer callback, a
+      // call() already past its io.get() - reading a stale object.
+      io.touch(subscriber.id, executionConfig)
     }
 
     // Update legacy subscribers map for backward compatibility
@@ -274,8 +275,10 @@ const addMultipleSubscribers = (
 export const optimizeActionIfExists = (actionId: string): void => {
   const handlers = subscribers.get(actionId)?.handlers
   const action = io.get(actionId)
-  if (action && handlers) {
-    io.set({...action, ...preAnalyzeExecution(action, handlers.length)})
+  if (action) {
+    // handlers may be gone entirely (last one just unsubscribed) - the
+    // record still has to drop back to 'single'/0
+    io.touch(actionId, preAnalyzeExecution(action, handlers?.length || 0))
   }
 }
 

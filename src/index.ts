@@ -6,7 +6,7 @@
     Reactive event manager
     C.Y.R.E ~/`SAYER`/
     Q0.0U0.0A0.0N0.0T0.0U0.0M0 - I0.0N0.0C0.0E0.0P0.0T0.0I0.0O0.0N0.0S0
-    Version 4.6.0 2025 with Branch System
+    Version 4.8.3 2026 with Branch System
 
     Branch System Features:
     - createBranch(parent) for isolated namespaces

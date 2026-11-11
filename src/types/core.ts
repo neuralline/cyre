@@ -47,10 +47,35 @@ export interface TalentResult {
   }
 }
 
+/**
+ * What actually happened to a call. `ok` alone cannot say: a call skipped
+ * by `condition`, a throttled call and a handler that threw are all
+ * ok: false, and a call that was only scheduled is ok: true.
+ *
+ * - executed:  handlers ran and at least one succeeded
+ * - failed:    handlers ran and failed, validation failed, or no subscriber
+ * - skipped:   deliberately not run (condition not met, no change detected,
+ *              repeat: 0)
+ * - throttled: rejected by the throttle window
+ * - scheduled: armed on the timeline (delay/interval/repeat); runs later
+ * - rejected:  refused before reaching the channel (unknown id, blocked
+ *              channel, system recuperating/locked/not initialized)
+ * - cancelled: its debounce/buffer window was dropped (forget/clear)
+ */
+export type CallStatus =
+  | 'executed'
+  | 'failed'
+  | 'skipped'
+  | 'throttled'
+  | 'scheduled'
+  | 'rejected'
+  | 'cancelled'
+
 export interface CyreResponse<T = any> {
   ok: boolean
   payload: T
   message: string
+  status?: CallStatus
   error?: boolean | string
   timestamp?: number
   metadata?: {
@@ -196,7 +221,14 @@ export interface IO {
   /** Maximum wait time for debounce */
   maxWait?: number
   /** Only execute if payload has changed from previous execution */
-  detectChanges?: boolean
+  /** true: skip the call when the payload deep-equals the previous one.
+   *  A function `(previous, next) => boolean` decides it yourself - return
+   *  true when the payload HAS changed and the call should run. */
+  detectChanges?: boolean | ((previous: any, next: any) => boolean)
+  /** false: never treat this channel's handler return value as an
+   *  IntraLink `{id, payload}` chain signal - for handlers that return
+   *  domain data of that shape. Default true. */
+  intraLink?: boolean
   /** Store req/res payload in payload-state so cyre.get()/getPrevious()/
    *  getHistory() can see it. Default true. Set false to pass the payload
    *  straight through to the handler without keeping a reference to it -

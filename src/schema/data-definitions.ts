@@ -340,10 +340,13 @@ export const dataDefinitions: Record<string, (value: any) => DataDefResult> = {
   detectChanges: (value: any): DataDefResult => {
     if (value === undefined) return {ok: true, data: undefined}
 
-    if (!isBoolean(value)) {
+    // A comparator `(previous, next) => boolean` (true = changed) is also
+    // accepted - for payloads where the built-in deep comparison is the
+    // wrong test (compare one field, ignore a timestamp, ...)
+    if (!isBoolean(value) && typeof value !== 'function') {
       return {
         ok: false,
-        error: `DetectChanges must be true or false, but received ${describeValue(
+        error: `DetectChanges must be true, false or a (previous, next) => boolean function, but received ${describeValue(
           value
         )}`,
         suggestions: [
@@ -658,6 +661,22 @@ export const dataDefinitions: Record<string, (value: any) => DataDefResult> = {
   payload: (value: any): DataDefResult => ({ok: true, data: value}),
   type: (value: any): DataDefResult => ({ok: true, data: value}),
   priority: (value: any): DataDefResult => ({ok: true, data: value}),
+  intraLink: (value: any): DataDefResult => {
+    if (value === undefined) return {ok: true, data: undefined}
+    if (!isBoolean(value)) {
+      return {
+        ok: false,
+        error: `intraLink must be true or false, but received ${describeValue(
+          value
+        )}`,
+        suggestions: [
+          'Use false when this channel\'s handler returns domain data shaped like {id} or {id, payload}',
+          'Omit it (default true) to let a returned {id, payload} trigger the next channel'
+        ]
+      }
+    }
+    return {ok: true, data: value}
+  },
   _hasFastPath: (value: any): DataDefResult => ({ok: true, data: value}),
   _keepPayload: (value: any): DataDefResult => ({ok: true, data: value}),
   _history: (value: any): DataDefResult => ({ok: true, data: value}),

@@ -2,7 +2,11 @@
 
 import type {IO, ChannelOperator} from '../types/core'
 import {dataDefinitions} from './data-definitions'
-import {talentOperators, type TalentFunction} from './talent-definitions' // Import the Map and type
+import {
+  talentOperators,
+  type TalentFunction,
+  type TalentResult
+} from './talent-definitions' // Import the Map and type
 
 export const compileAction = (
   action: Partial<IO>
@@ -143,7 +147,7 @@ export const compileAction = (
 }
 
 // Enhanced executePipeline with function reference optimization
-export const executePipeline = (action: IO, payload: any) => {
+export const executePipeline = (action: IO, payload: any): TalentResult => {
   // Ultra-fast path: No processing needed
   if (!action._pipeline?.length) {
     return {ok: true, data: payload}
@@ -159,13 +163,14 @@ export const executePipeline = (action: IO, payload: any) => {
   }
 
   if (functionCount === 2) {
-    // Dual talent - unrolled loop
+    // Dual talent - unrolled loop. A talent's output is passed on as it
+    // is, including undefined: a selector/transform that returns undefined
+    // used to be read as "no change" and the ORIGINAL payload went through
+    // instead - the handler got the whole object it was supposed to have
+    // been narrowed away from.
     const result1 = functions[0](action, payload)
     if (!result1.ok) return result1
-    return functions[1](
-      action,
-      result1.data !== undefined ? result1.data : payload
-    )
+    return functions[1](action, result1.data)
   }
 
   // General case - optimized loop with function references
@@ -178,13 +183,12 @@ export const executePipeline = (action: IO, payload: any) => {
       return {
         ok: false,
         error: result.error || `Talent failed at position ${i}`,
-        blocking: result.blocking
+        blocking: result.blocking,
+        skipped: result.skipped
       }
     }
 
-    if (result.data !== undefined) {
-      currentData = result.data
-    }
+    currentData = result.data
   }
 
   return {ok: true, data: currentData}
@@ -218,6 +222,27 @@ const validateCrossRules = (
   ) {
     errors.push(
       'throttle and debounce cannot both be active (choose one based on use case)'
+    )
+  }
+
+  // buffer is collected by its own branch in call(), which is only reached
+  // when neither throttle nor debounce is set - combined with either one
+  // it registered fine and then never buffered anything
+  const hasBuffer =
+    action.buffer !== undefined &&
+    (typeof action.buffer === 'number'
+      ? action.buffer > 0
+      : (action.buffer as any)?.window > 0)
+
+  if (hasBuffer && action.throttle && action.throttle > 0) {
+    errors.push(
+      'buffer and throttle cannot both be active (the throttle gate runs first and buffer would never collect)'
+    )
+  }
+
+  if (hasBuffer && action.debounce && action.debounce > 0) {
+    errors.push(
+      'buffer and debounce cannot both be active (debounce runs first and buffer would never collect)'
     )
   }
 

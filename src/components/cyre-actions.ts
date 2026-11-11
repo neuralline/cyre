@@ -59,6 +59,11 @@ export const CyreActions = (action: IO): RegistrationResult => {
       }
     }
 
+    // Checked BEFORE the new record is stored - checking afterwards (as the
+    // success message used to) always found the channel and reported
+    // "Action updated" for a brand-new one
+    const existed = !!io.get(action.id)
+
     const compilation = compileAction(action)
     const compilationTime = performance.now() - startTime
 
@@ -158,8 +163,7 @@ export const CyreActions = (action: IO): RegistrationResult => {
     }
 
     // 4. REPORT SUCCESS WITH METRICS
-    const exists = !!io.get(action.id)
-    const actionMessage = exists ? 'Action updated' : 'Action registered'
+    const actionMessage = existed ? 'Action updated' : 'Action registered'
 
     // Build status message
     let statusMsg: string

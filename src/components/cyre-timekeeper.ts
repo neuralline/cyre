@@ -4,7 +4,7 @@
 import type {Timer, TimerDuration, TimerRepeat} from '../types/timer'
 import {TIMING} from '../config/cyre-config'
 import {sensor} from '../components/sensor'
-import {timeline} from '../context/state'
+import {timeline, quartzState} from '../context/state'
 import {metricsState} from '../context/metrics-state'
 
 /*
@@ -85,6 +85,7 @@ interface TimelineInterface {
   clear: () => void
   getAll: () => Timer[]
   getActive: () => Timer[]
+  activeCount: () => number
 }
 
 // Metrics interface to avoid circular dependency
@@ -170,387 +171,495 @@ const calculateDriftCompensation = (
   return baseInterval
 }
 
-// Quartz Engine - Centralized execution coordinator
-const QuartzEngine = {
-  // Core state
-  quartzHandle: null as NodeJS.Immediate | NodeJS.Timeout | null,
-  isImmediateMode: false,
-  lastScheduledDelay: 0,
-  isRunning: false,
-  lastTickTime: 0,
+// A wall clock that moves BACKWARDS by more than this between two ticks
+// (NTP step, manual change, VM restore) is treated as a clock jump - see
+// compensateClockJump() below
+const CLOCK_JUMP_THRESHOLD = 5000 // ms
 
-  // Timers currently mid-execution - prevents an overlapping tick from
-  // re-entering a timer whose async callback hasn't settled yet
-  dispatching: new Set<string>(),
+// Quartz Engine - centralized execution coordinator.
+// Plain functions over quartzState (context/state.ts) - no engine object,
+// no `this`, no module-local maps.
+const q = quartzState
 
-  // Execution groups for efficiency
-  executionGroups: new Map<number, Set<string>>(),
-  precisionGroups: new Map<'high' | 'standard', Set<string>>(),
+const clearQuartzHandle = (): void => {
+  if (!q.handle) return
+  if (q.isImmediateMode) {
+    clearImmediateHandle(q.handle as NodeJS.Immediate | NodeJS.Timeout)
+  } else {
+    clearTimeout(q.handle as NodeJS.Timeout)
+  }
+  q.handle = null
+}
 
-  // Performance metrics
-  metrics: {
-    totalTicks: 0,
-    missedTicks: 0,
-    driftCompensations: 0,
-    executionErrors: 0
-  },
+const startQuartz = (): void => {
+  if (q.isRunning) return
 
-  start(): void {
-    if (this.isRunning) return
+  q.isRunning = true
+  q.lastTickTime = now()
+  q.lastWallTime = 0
+  q.lastMonoTime = 0
+  scheduleTick(0)
+}
 
-    this.isRunning = true
-    this.lastTickTime = now()
-    this.scheduleTick(0)
-  },
+const stopQuartz = (): void => {
+  q.isRunning = false
+  clearQuartzHandle()
 
-  stop(): void {
-    this.isRunning = false
+  q.executionGroups.clear()
+  q.precisionGroups.clear()
+  q.dispatching.clear()
 
-    if (this.quartzHandle) {
-      if (this.isImmediateMode) clearImmediateHandle(this.quartzHandle)
-      else clearTimeout(this.quartzHandle as NodeJS.Timeout)
-      this.quartzHandle = null
-    }
+  sensor.info('quartz', 'Quartz engine stopped')
+}
 
-    this.executionGroups.clear()
-    this.precisionGroups.clear()
-    this.dispatching.clear()
+// Schedules the next tick. delay <= 0 uses setImmediate (needed for sub-ms
+// accuracy on a timer that is due right now); anything else sleeps via
+// setTimeout so the engine isn't spinning for no reason. Always replaces
+// whatever was scheduled before - there is exactly ONE pending tick at any
+// time, never two chains ticking side by side.
+const scheduleTick = (delay: number): void => {
+  if (!q.isRunning) return
 
-    sensor.info('quartz', 'Quartz engine stopped')
-  },
+  clearQuartzHandle()
+  q.lastScheduledDelay = delay
 
-  // Schedules the next tick. delay <= 0 uses a tight setImmediate loop
-  // (needed for sub-ms accuracy on fast-recurring timers); anything else
-  // sleeps via setTimeout so the engine isn't spinning for no reason.
-  scheduleTick(delay: number): void {
-    if (!this.isRunning) return
+  if (delay <= 0) {
+    q.isImmediateMode = true
+    q.nextWakeAt = Date.now()
+    q.handle = scheduleImmediate(tick)
+  } else {
+    q.isImmediateMode = false
+    q.nextWakeAt = Date.now() + delay
+    q.handle = setTimeout(tick, delay)
+  }
+}
 
-    this.lastScheduledDelay = delay
+// Cancels whatever's currently scheduled and rechecks promptly.
+const wake = (): void => {
+  if (!q.isRunning) return
+  scheduleTick(0)
+}
 
-    if (delay <= 0) {
-      this.isImmediateMode = true
-      this.quartzHandle = scheduleImmediate(() => this.tick())
-    } else {
-      this.isImmediateMode = false
-      this.quartzHandle = setTimeout(() => this.tick(), delay)
-    }
-  },
+// Wake only if the engine would otherwise sleep past `dueTime`. Called
+// whenever a timer settles (added, resumed, or finished executing) so it
+// never sits stuck behind a long idle sleep that was scheduled before it.
+//
+// This used to be an unconditional wake(): every keep() and every finished
+// timer forced an immediate full tick (a scan of all active timers), so
+// arming N timers or having N timers fire together cost O(N^2). Now a
+// timer that is due AFTER the already-scheduled tick costs nothing here -
+// that tick will see it.
+const wakeFor = (dueTime: number): void => {
+  if (!q.isRunning) return
 
-  // Cancels whatever's currently scheduled and rechecks promptly. Called
-  // whenever a timer settles (added, resumed, or finished executing) so it
-  // never sits stuck behind a long idle sleep that was scheduled before it.
-  wake(): void {
-    if (!this.isRunning) return
+  if (q.handle) {
+    // A tick is already imminent
+    if (q.isImmediateMode) return
+    // The scheduled tick is still ahead of us and comes before this timer
+    if (Date.now() < q.nextWakeAt && q.nextWakeAt <= dueTime) return
+  }
 
-    if (this.quartzHandle) {
-      if (this.isImmediateMode) clearImmediateHandle(this.quartzHandle)
-      else clearTimeout(this.quartzHandle as NodeJS.Timeout)
-    }
+  scheduleTick(0)
+}
 
-    this.scheduleTick(0)
-  },
+// Relative timers (interval/delay/debounce/buffer) are stored as absolute
+// Date.now() instants, so a wall clock stepped BACKWARDS pushes every one
+// of them that far into the future - an interval that should fire in 1s
+// suddenly waits an hour. Compare wall-clock progress against the
+// monotonic clock between ticks; on a backward step, shift relative timers
+// by the same amount. Calendar timers (recompute) are absolute by design
+// and are left alone. Forward jumps are not compensated: timers simply
+// fire on the next tick, which is the same thing that happens after the
+// machine wakes from sleep. Skipped under NODE_ENV=test, where fake timers
+// may advance Date and performance.now() independently.
+const compensateClockJump = (wallTime: number, monoTime: number): void => {
+  const previousWall = q.lastWallTime
+  const previousMono = q.lastMonoTime
+  q.lastWallTime = wallTime
+  q.lastMonoTime = monoTime
 
-  tick(): void {
-    if (!this.isRunning) return
+  if (previousWall === 0 || TimerEnvironment.isTest) return
 
-    const tickStart = now()
-    const currentTime = Date.now()
-    const systemState = getMetricsState().get()
+  const jump = wallTime - previousWall - (monoTime - previousMono)
+  if (jump > -CLOCK_JUMP_THRESHOLD) return
 
-    this.metrics.totalTicks++
+  q.metrics.clockJumps++
+  sensor.warn(
+    `System clock moved back ${Math.round(-jump)}ms - shifting relative timers`
+  )
 
-    // Track tick timing against what we actually asked for, not a fixed
-    // constant - the poll cadence is intentionally variable now
-    if (this.lastTickTime > 0) {
-      const actualGap = tickStart - this.lastTickTime
-      if (actualGap > this.lastScheduledDelay + QUARTZ_MIN_POLL * 2) {
-        this.metrics.missedTicks++
-      }
-    }
-    this.lastTickTime = tickStart
-
-    // Hibernation is a system-level decision made by metricsState - quartz
-    // just obeys the flag rather than deciding shutdown itself
-    if (systemState.hibernating) {
-      this.scheduleTick(quartzMaxPoll())
-      return
-    }
-
-    const timeline = getTimeline()
-    const activeTimers = timeline.getActive()
-
-    // Group by precision tier for optimal execution order
-    const highPrecision: Timer[] = []
-    const standardPrecision: Timer[] = []
-    let earliestNextExecution = Infinity
-
-    for (const timer of activeTimers) {
-      // Already executing (slow async callback) - don't re-enter it
-      if (this.dispatching.has(timer.id)) continue
-
-      if (currentTime >= timer.nextExecutionTime) {
-        const tier = getPrecisionTier(timer.duration)
-        if (tier === 'high') {
-          highPrecision.push(timer)
-        } else {
-          standardPrecision.push(timer)
-        }
-      } else if (timer.nextExecutionTime < earliestNextExecution) {
-        earliestNextExecution = timer.nextExecutionTime
-      }
-    }
-
-    // Execute high precision first
-    for (const timer of highPrecision) {
-      this.executeTimer(timer, currentTime)
-    }
-
-    // Then standard precision
-    for (const timer of standardPrecision) {
-      this.executeTimer(timer, currentTime)
-    }
-
-    this.scheduleNextTick(systemState, earliestNextExecution)
-  },
-
-  // Decides how soon to check again: sleep until the nearest due timer
-  // (bounded by quartzMaxPoll() so it stays responsive to newly added
-  // work), and only re-check immediately when that timer is due within
-  // QUARTZ_IMMEDIATE_WINDOW ms - setTimeout can't resolve below ~1ms, and
-  // scheduleNext()'s drift compensation absorbs the remaining jitter.
-  //
-  // FIX (v4.7.2): this used to drop into a permanent setImmediate tight
-  // loop whenever ANY timer under HIGH_PRECISION_THRESHOLD (1016ms) was
-  // active - and init()'s own 1000ms 'system-breathing' timer always is,
-  // so an idle Cyre with zero channels burned ~1/3 of a CPU core forever
-  // (and every sub-second debounce window did the same). That spin also
-  // fed straight back into the breathing system's own CPU stress reading.
-  scheduleNextTick(
-    systemState: ReturnType<MetricsInterface['get']>,
-    earliestNextExecution: number
-  ): void {
-    if (earliestNextExecution === Infinity) {
-      // Nothing scheduled - poll less often the more stressed the system is
-      const idleStressFactor = 1 + (systemState.stress?.combined || 0)
-      this.scheduleTick(quartzMaxPoll() * idleStressFactor)
-      return
-    }
-
-    const rawDelay = earliestNextExecution - Date.now()
-
-    if (rawDelay <= QUARTZ_IMMEDIATE_WINDOW) {
-      this.scheduleTick(0)
-      return
-    }
-
-    this.scheduleTick(Math.min(rawDelay, quartzMaxPoll()))
-  },
-
-  async executeTimer(timer: Timer, currentTime: number): Promise<void> {
-    this.dispatching.add(timer.id)
-    const executionStart = now()
-
-    try {
-      // Calculate drift
-      const drift = currentTime - timer.nextExecutionTime
-
-      // Execute callback
-      await Promise.resolve(timer.callback())
-
-      const executionDuration = now() - executionStart
-
-      // Update timer state immutably
-      const updatedTimer = createTimerState(timer, {
-        executionCount: timer.executionCount + 1,
-        lastExecutionTime: currentTime,
-        hasExecutedOnce: true,
-        delay: undefined, // Clear delay after first execution
-        repeat:
-          typeof timer.repeat === 'number' && timer.repeat > 0
-            ? timer.repeat - 1
-            : timer.repeat
+  const timeline = getTimeline()
+  for (const timer of timeline.getAll()) {
+    if (timer.recompute) continue
+    timeline.add(
+      createTimerState(timer, {
+        nextExecutionTime: timer.nextExecutionTime + jump
       })
-
-      // Update metrics
-      if (updatedTimer.metrics) {
-        updatedTimer.metrics.totalExecutions++
-        updatedTimer.metrics.successfulExecutions++
-        updatedTimer.metrics.lastExecutionTime = executionDuration
-        updatedTimer.metrics.averageExecutionTime =
-          (updatedTimer.metrics.averageExecutionTime *
-            (updatedTimer.metrics.totalExecutions - 1) +
-            executionDuration) /
-          updatedTimer.metrics.totalExecutions
-
-        if (executionDuration > updatedTimer.metrics.longestExecutionTime) {
-          updatedTimer.metrics.longestExecutionTime = executionDuration
-        }
-        if (executionDuration < updatedTimer.metrics.shortestExecutionTime) {
-          updatedTimer.metrics.shortestExecutionTime = executionDuration
-        }
-      }
-
-      // Save updated state
-      getTimeline().add(updatedTimer)
-
-      // Schedule next execution if needed
-      if (this.shouldContinue(updatedTimer)) {
-        this.scheduleNext(updatedTimer, currentTime, drift)
-      } else {
-        // Timer completed
-        this.removeFromGroups(updatedTimer)
-        getTimeline().forget(updatedTimer.id)
-      }
-    } catch (error) {
-      this.metrics.executionErrors++
-
-      // TimeKeeper isn't the error handler - it reports and moves on.
-      // metricsState's existing stress adaptation is what actually slows
-      // a struggling timer down; no separate backoff logic lives here.
-      sensor.error(timer.id, String(error), 'timer-execution')
-
-      // Immutable update, mirroring the success path - a plain object
-      // spread, not a mutation of the copy still sitting in the timeline
-      const updatedTimer = createTimerState(timer, {})
-      if (updatedTimer.metrics) {
-        updatedTimer.metrics.failedExecutions++
-      }
-
-      getTimeline().add(updatedTimer)
-
-      // Continue with repeat logic even on error
-      if (this.shouldContinue(updatedTimer)) {
-        this.scheduleNext(updatedTimer, currentTime, 0)
-      } else {
-        this.removeFromGroups(updatedTimer)
-        getTimeline().forget(updatedTimer.id)
-      }
-    } finally {
-      this.dispatching.delete(timer.id)
-      // Make sure the fresh reschedule (or removal) above isn't left
-      // waiting behind a sleep that was computed before it happened
-      this.wake()
-    }
-  },
-
-  shouldContinue(timer: Timer): boolean {
-    return (
-      timer.repeat === true ||
-      timer.repeat === Infinity ||
-      (typeof timer.repeat === 'number' && timer.repeat > 0)
     )
-  },
+  }
+}
 
-  scheduleNext(timer: Timer, currentTime: number, previousDrift: number): void {
-    // Recompute-based rescheduling - calendar/cron triggers (see
-    // Timer['recompute'] in types/timer.ts). This is an absolute
-    // wall-clock instant computed fresh from `currentTime`, not a relative
-    // interval, so none of the drift-compensation/stress-stretching logic
-    // below applies - that machinery exists to correct or adapt a
-    // RELATIVE interval, and recompute() already accounts for however
-    // much time has actually passed (including a pause/resume gap, since
-    // TimeKeeper.resume() also funnels through this same function).
-    if (timer.recompute) {
-      const nextExecutionTime = timer.recompute(currentTime)
+const tick = (): void => {
+  if (!q.isRunning) return
 
-      if (nextExecutionTime === undefined) {
-        // No future occurrence (a one-off calendar date already fired, or
-        // a cron search exhausted its lookahead window) - stop exactly
-        // like a timer whose repeat count hit zero would.
-        this.removeFromGroups(timer)
-        getTimeline().forget(timer.id)
-        return
+  // This tick's handle has fired - nothing is pending until we reschedule
+  q.handle = null
+
+  const tickStart = now()
+  const currentTime = Date.now()
+  const systemState = getMetricsState().get()
+
+  q.metrics.totalTicks++
+
+  // Track tick timing against what we actually asked for, not a fixed
+  // constant - the poll cadence is intentionally variable now
+  if (q.lastTickTime > 0) {
+    const actualGap = tickStart - q.lastTickTime
+    if (actualGap > q.lastScheduledDelay + QUARTZ_MIN_POLL * 2) {
+      q.metrics.missedTicks++
+    }
+  }
+  q.lastTickTime = tickStart
+
+  // Hibernation is a system-level decision made by metricsState - quartz
+  // just obeys the flag rather than deciding shutdown itself
+  if (systemState.hibernating) {
+    scheduleTick(quartzMaxPoll())
+    return
+  }
+
+  compensateClockJump(currentTime, tickStart)
+
+  const activeTimers = getTimeline().getActive()
+
+  // Group by precision tier for optimal execution order
+  const highPrecision: Timer[] = []
+  const standardPrecision: Timer[] = []
+  let earliestNextExecution = Infinity
+
+  for (const timer of activeTimers) {
+    // Already executing (slow async callback) - don't re-enter it
+    if (q.dispatching.has(timer.id)) continue
+
+    if (currentTime >= timer.nextExecutionTime) {
+      const tier = getPrecisionTier(timer.duration)
+      if (tier === 'high') {
+        highPrecision.push(timer)
+      } else {
+        standardPrecision.push(timer)
       }
-
-      const updatedTimer = createTimerState(timer, {
-        nextExecutionTime,
-        duration: Math.max(1, nextExecutionTime - currentTime),
-        isInRecuperation: nextExecutionTime - currentTime > quartzMaxPoll()
-      })
-
-      this.addToGroups(updatedTimer)
-      getTimeline().add(updatedTimer)
-      return
+    } else if (timer.nextExecutionTime < earliestNextExecution) {
+      earliestNextExecution = timer.nextExecutionTime
     }
+  }
 
-    const systemState = getMetricsState().get()
-    const stressFactor = 1 + (systemState.stress?.combined || 0) * 0.1
+  // Sleep first, execute second: anything a callback arms synchronously
+  // below (or a timer that reschedules itself) goes through wakeFor(),
+  // which compares against the sleep scheduled here
+  scheduleNextTick(systemState, earliestNextExecution)
 
-    // Determine base interval
-    let baseInterval: number
-    if (!timer.hasExecutedOnce && timer.delay !== undefined) {
-      baseInterval = timer.delay
-    } else {
-      baseInterval = timer.interval || timer.originalDuration
-    }
+  // Execute high precision first
+  for (const timer of highPrecision) {
+    executeTimer(timer, currentTime)
+  }
 
-    // Apply drift compensation for precision
-    if (
-      Math.abs(previousDrift) > 5 &&
-      getPrecisionTier(baseInterval) === 'high'
-    ) {
-      baseInterval = calculateDriftCompensation(
-        timer.nextExecutionTime,
-        currentTime,
-        baseInterval
-      )
-      this.metrics.driftCompensations++
-    }
+  // Then standard precision
+  for (const timer of standardPrecision) {
+    executeTimer(timer, currentTime)
+  }
+}
 
-    // Apply stress adaptation
-    const adaptedInterval = Math.max(1, Math.floor(baseInterval * stressFactor))
-    const nextExecutionTime = currentTime + adaptedInterval
+// Decides how soon to check again: sleep until the nearest due timer
+// (bounded by quartzMaxPoll() so it stays responsive to newly added
+// work), and only re-check immediately when that timer is due within
+// QUARTZ_IMMEDIATE_WINDOW ms - setTimeout can't resolve below ~1ms, and
+// scheduleNext()'s drift compensation absorbs the remaining jitter.
+//
+// FIX (v4.7.2): this used to drop into a permanent setImmediate tight
+// loop whenever ANY timer under HIGH_PRECISION_THRESHOLD (1016ms) was
+// active - and init()'s own 1000ms 'system-breathing' timer always is,
+// so an idle Cyre with zero channels burned ~1/3 of a CPU core forever
+// (and every sub-second debounce window did the same). That spin also
+// fed straight back into the breathing system's own CPU stress reading.
+const scheduleNextTick = (
+  systemState: ReturnType<MetricsInterface['get']>,
+  earliestNextExecution: number
+): void => {
+  if (earliestNextExecution === Infinity) {
+    // Nothing scheduled - poll less often the more stressed the system is
+    const idleStressFactor = 1 + (systemState.stress?.combined || 0)
+    scheduleTick(quartzMaxPoll() * idleStressFactor)
+    return
+  }
 
-    // Update timer state - isInRecuperation is purely informational here:
-    // the engine's own bounded polling (quartzMaxPoll()) is what actually
-    // keeps very large intervals safe, regardless of this flag
-    const updatedTimer = createTimerState(timer, {
-      nextExecutionTime,
-      duration: adaptedInterval,
-      isInRecuperation: adaptedInterval > quartzMaxPoll()
+  const rawDelay = earliestNextExecution - Date.now()
+
+  if (rawDelay <= QUARTZ_IMMEDIATE_WINDOW) {
+    scheduleTick(0)
+    return
+  }
+
+  scheduleTick(Math.min(rawDelay, quartzMaxPoll()))
+}
+
+// The timer as it is in the timeline RIGHT NOW, if it is still the same
+// keep() we started executing. undefined means that during the (async)
+// callback the timer was forgotten, or a new timer was kept under the same
+// id - either way the engine must not touch the timeline for it.
+//
+// FIX (v4.8.3): executeTimer used to write its pre-callback snapshot back
+// (timeline.add) and then, when the repeat count ran out, forget the id.
+// A debounced call that landed while the previous window's handler was
+// still running re-armed `debounce-<id>` - and that new timer was
+// overwritten and deleted when the old callback returned, so the new
+// payload never executed. The same write-back resurrected a timer that
+// its own callback had just forgotten (cyre.forget(id) inside an interval
+// handler left the interval running forever) and undid a pause().
+const stillCurrent = (timer: Timer): Timer | undefined => {
+  const current = getTimeline().get(timer.id)
+  return current && current._token === timer._token ? current : undefined
+}
+
+const executeTimer = async (
+  timer: Timer,
+  currentTime: number
+): Promise<void> => {
+  q.dispatching.add(timer.id)
+  const executionStart = now()
+
+  try {
+    // Calculate drift
+    const drift = currentTime - timer.nextExecutionTime
+
+    // Execute callback
+    await Promise.resolve(timer.callback())
+
+    const executionDuration = now() - executionStart
+
+    const current = stillCurrent(timer)
+    if (!current) return
+
+    // Update timer state immutably - based on `current`, not the
+    // pre-callback snapshot, so a pause() made during the callback sticks
+    const updatedTimer = createTimerState(current, {
+      executionCount: current.executionCount + 1,
+      lastExecutionTime: currentTime,
+      hasExecutedOnce: true,
+      delay: undefined, // Clear delay after first execution
+      repeat:
+        typeof current.repeat === 'number' && current.repeat > 0
+          ? current.repeat - 1
+          : current.repeat
     })
 
-    // Update groups
-    this.addToGroups(updatedTimer)
+    // Update metrics
+    if (updatedTimer.metrics) {
+      updatedTimer.metrics.totalExecutions++
+      updatedTimer.metrics.successfulExecutions++
+      updatedTimer.metrics.lastExecutionTime = executionDuration
+      updatedTimer.metrics.averageExecutionTime =
+        (updatedTimer.metrics.averageExecutionTime *
+          (updatedTimer.metrics.totalExecutions - 1) +
+          executionDuration) /
+        updatedTimer.metrics.totalExecutions
 
-    // Save to timeline
+      if (executionDuration > updatedTimer.metrics.longestExecutionTime) {
+        updatedTimer.metrics.longestExecutionTime = executionDuration
+      }
+      if (executionDuration < updatedTimer.metrics.shortestExecutionTime) {
+        updatedTimer.metrics.shortestExecutionTime = executionDuration
+      }
+    }
+
+    // Save updated state
     getTimeline().add(updatedTimer)
 
-    // sensor.debug(updatedTimer.id, 'Next execution scheduled')
-  },
-
-  addToGroups(timer: Timer): void {
-    // Clear any stale membership first (e.g. tier changed after a stress
-    // reschedule) so a timer never lingers in the wrong bucket
-    this.removeFromGroups(timer)
-
-    // Add to interval group
-    const groupKey = Math.round(timer.duration / 10) * 10
-    if (!this.executionGroups.has(groupKey)) {
-      this.executionGroups.set(groupKey, new Set())
+    if (!shouldContinue(updatedTimer)) {
+      // Timer completed
+      removeFromGroups(updatedTimer)
+      getTimeline().forget(updatedTimer.id)
+    } else if (updatedTimer.status === 'active') {
+      // Paused during its own callback: resume() reschedules it later
+      scheduleNext(updatedTimer, currentTime, drift)
     }
-    this.executionGroups.get(groupKey)!.add(timer.id)
+  } catch (error) {
+    q.metrics.executionErrors++
 
-    // Add to precision group
-    const tier = getPrecisionTier(timer.duration)
-    if (!this.precisionGroups.has(tier)) {
-      this.precisionGroups.set(tier, new Set())
+    // TimeKeeper isn't the error handler - it reports and moves on.
+    // metricsState's existing stress adaptation is what actually slows
+    // a struggling timer down; no separate backoff logic lives here.
+    sensor.error(timer.id, String(error), 'timer-execution')
+
+    const current = stillCurrent(timer)
+    if (!current) return
+
+    // Immutable update, mirroring the success path. A failed run still
+    // uses up one of a counted timer's repeats - otherwise a one-shot
+    // timer (debounce, delay, buffer) whose callback throws would retry
+    // on its interval forever.
+    const updatedTimer = createTimerState(current, {
+      repeat:
+        typeof current.repeat === 'number' && current.repeat > 0
+          ? current.repeat - 1
+          : current.repeat
+    })
+    if (updatedTimer.metrics) {
+      updatedTimer.metrics.failedExecutions++
     }
-    this.precisionGroups.get(tier)!.add(timer.id)
-  },
 
-  removeFromGroups(timer: Timer): void {
-    // Remove from interval groups
-    for (const [, group] of this.executionGroups) {
-      group.delete(timer.id)
+    getTimeline().add(updatedTimer)
+
+    // Continue with repeat logic even on error
+    if (!shouldContinue(updatedTimer)) {
+      removeFromGroups(updatedTimer)
+      getTimeline().forget(updatedTimer.id)
+    } else if (updatedTimer.status === 'active') {
+      scheduleNext(updatedTimer, currentTime, 0)
     }
-
-    // Remove from precision groups
-    for (const [, group] of this.precisionGroups) {
-      group.delete(timer.id)
+  } finally {
+    q.dispatching.delete(timer.id)
+    // Whatever now sits under this id (the rescheduled timer, or a newer
+    // one kept during the callback, which ticks skipped while this id was
+    // dispatching) must not be left waiting behind a sleep that was
+    // computed before it existed
+    const next = getTimeline().get(timer.id)
+    if (next && next.status === 'active') {
+      wakeFor(next.nextExecutionTime)
     }
   }
 }
+
+const shouldContinue = (timer: Timer): boolean => {
+  return (
+    timer.repeat === true ||
+    timer.repeat === Infinity ||
+    (typeof timer.repeat === 'number' && timer.repeat > 0)
+  )
+}
+
+const scheduleNext = (
+  timer: Timer,
+  currentTime: number,
+  previousDrift: number
+): void => {
+  // Recompute-based rescheduling - calendar/cron triggers (see
+  // Timer['recompute'] in types/timer.ts). This is an absolute
+  // wall-clock instant computed fresh from `currentTime`, not a relative
+  // interval, so none of the drift-compensation/stress-stretching logic
+  // below applies - that machinery exists to correct or adapt a
+  // RELATIVE interval, and recompute() already accounts for however
+  // much time has actually passed (including a pause/resume gap, since
+  // TimeKeeper.resume() also funnels through this same function).
+  if (timer.recompute) {
+    const nextExecutionTime = timer.recompute(currentTime)
+
+    if (nextExecutionTime === undefined) {
+      // No future occurrence (a one-off calendar date already fired, or
+      // a cron search exhausted its lookahead window) - stop exactly
+      // like a timer whose repeat count hit zero would.
+      removeFromGroups(timer)
+      getTimeline().forget(timer.id)
+      return
+    }
+
+    const updatedTimer = createTimerState(timer, {
+      nextExecutionTime,
+      duration: Math.max(1, nextExecutionTime - currentTime),
+      isInRecuperation: nextExecutionTime - currentTime > quartzMaxPoll()
+    })
+
+    addToGroups(updatedTimer)
+    getTimeline().add(updatedTimer)
+    return
+  }
+
+  const systemState = getMetricsState().get()
+  const stressFactor = 1 + (systemState.stress?.combined || 0) * 0.1
+
+  // Determine base interval
+  let baseInterval: number
+  if (!timer.hasExecutedOnce && timer.delay !== undefined) {
+    baseInterval = timer.delay
+  } else {
+    baseInterval = timer.interval || timer.originalDuration
+  }
+
+  // Apply drift compensation for precision
+  if (
+    Math.abs(previousDrift) > 5 &&
+    getPrecisionTier(baseInterval) === 'high'
+  ) {
+    baseInterval = calculateDriftCompensation(
+      timer.nextExecutionTime,
+      currentTime,
+      baseInterval
+    )
+    q.metrics.driftCompensations++
+  }
+
+  // Apply stress adaptation
+  const adaptedInterval = Math.max(1, Math.floor(baseInterval * stressFactor))
+  const nextExecutionTime = currentTime + adaptedInterval
+
+  // Update timer state - isInRecuperation is purely informational here:
+  // the engine's own bounded polling (quartzMaxPoll()) is what actually
+  // keeps very large intervals safe, regardless of this flag
+  const updatedTimer = createTimerState(timer, {
+    nextExecutionTime,
+    duration: adaptedInterval,
+    isInRecuperation: adaptedInterval > quartzMaxPoll()
+  })
+
+  // Update groups
+  addToGroups(updatedTimer)
+
+  // Save to timeline
+  getTimeline().add(updatedTimer)
+
+  // sensor.debug(updatedTimer.id, 'Next execution scheduled')
+}
+
+const addToGroups = (timer: Timer): void => {
+  // Clear any stale membership first (e.g. tier changed after a stress
+  // reschedule) so a timer never lingers in the wrong bucket
+  removeFromGroups(timer)
+
+  // Add to interval group
+  const groupKey = Math.round(timer.duration / 10) * 10
+  if (!q.executionGroups.has(groupKey)) {
+    q.executionGroups.set(groupKey, new Set())
+  }
+  q.executionGroups.get(groupKey)!.add(timer.id)
+
+  // Add to precision group
+  const tier = getPrecisionTier(timer.duration)
+  if (!q.precisionGroups.has(tier)) {
+    q.precisionGroups.set(tier, new Set())
+  }
+  q.precisionGroups.get(tier)!.add(timer.id)
+}
+
+const removeFromGroups = (timer: Timer): void => {
+  // Remove from interval groups - and drop a group once it is empty, so a
+  // long-running server with many distinct durations doesn't accumulate
+  // empty Sets forever
+  for (const [key, group] of q.executionGroups) {
+    if (group.delete(timer.id) && group.size === 0) {
+      q.executionGroups.delete(key)
+    }
+  }
+
+  // Remove from precision groups
+  for (const [, group] of q.precisionGroups) {
+    group.delete(timer.id)
+  }
+}
+
+// System-owned timers (the breathing loop) - a global pause() leaves these
+// running: pausing 'system-breathing' froze stress/recuperation at whatever
+// value they had, so a system paused while recuperating kept rejecting
+// every non-critical call until resume().
+const isSystemTimer = (id: string): boolean => id.startsWith('system-')
 
 // Timer creation
 const createTimer = (
@@ -587,7 +696,8 @@ const createTimer = (
     delay,
     interval,
     hasExecutedOnce: false,
-    recompute
+    recompute,
+    _token: ++q.tokenSequence
   }
 
   return timer
@@ -633,7 +743,11 @@ export const TimeKeeper = {
       const timeline = getTimeline()
 
       // Remove existing timer with same ID
-      timeline.forget(id)
+      const existing = timeline.get(id)
+      if (existing) {
+        removeFromGroups(existing)
+        timeline.forget(id)
+      }
 
       // Create new timer
       const timer = createTimer(
@@ -649,14 +763,14 @@ export const TimeKeeper = {
       timeline.add(timer)
 
       // Add to execution groups
-      QuartzEngine.addToGroups(timer)
+      addToGroups(timer)
 
       // Start quartz if not running, otherwise make sure this timer isn't
       // stuck behind a sleep that was scheduled before it existed
-      if (!QuartzEngine.isRunning) {
-        QuartzEngine.start()
+      if (!q.isRunning) {
+        startQuartz()
       } else {
-        QuartzEngine.wake()
+        wakeFor(timer.nextExecutionTime)
       }
 
       return {ok: 'ok', value: timer}
@@ -700,7 +814,7 @@ export const TimeKeeper = {
     const timer = timeline.get(id)
 
     if (timer) {
-      QuartzEngine.removeFromGroups(timer)
+      removeFromGroups(timer)
       timeline.forget(id)
     }
   },
@@ -716,18 +830,19 @@ export const TimeKeeper = {
           isActive: false
         })
         timeline.add(updated)
-        QuartzEngine.removeFromGroups(updated)
+        removeFromGroups(updated)
         sensor.debug(id, 'Timer paused')
       }
     } else {
-      // Pause all
+      // Pause all - except system timers, see isSystemTimer()
       timeline.getAll().forEach(timer => {
+        if (isSystemTimer(timer.id)) return
         const updated = createTimerState(timer, {
           status: 'paused',
           isActive: false
         })
         timeline.add(updated)
-        QuartzEngine.removeFromGroups(updated)
+        removeFromGroups(updated)
       })
       sensor.debug('system', 'All timers paused')
     }
@@ -754,12 +869,12 @@ export const TimeKeeper = {
         // timer paused, say, three days ago correctly recalculates its
         // next occurrence from Date.now() here rather than resuming on
         // whatever interval it happened to be armed with pre-pause.
-        QuartzEngine.scheduleNext(updated, Date.now(), 0)
+        scheduleNext(updated, Date.now(), 0)
 
-        if (!QuartzEngine.isRunning) {
-          QuartzEngine.start()
+        if (!q.isRunning) {
+          startQuartz()
         } else {
-          QuartzEngine.wake()
+          wake()
         }
 
         sensor.debug(id, 'Timer resumed')
@@ -774,14 +889,14 @@ export const TimeKeeper = {
             isActive: true
           })
           timeline.add(updated)
-          QuartzEngine.scheduleNext(updated, Date.now(), 0)
+          scheduleNext(updated, Date.now(), 0)
         }
       })
 
-      if (!QuartzEngine.isRunning && timeline.getActive().length > 0) {
-        QuartzEngine.start()
-      } else if (QuartzEngine.isRunning) {
-        QuartzEngine.wake()
+      if (!q.isRunning && timeline.activeCount() > 0) {
+        startQuartz()
+      } else if (q.isRunning) {
+        wake()
       }
 
       sensor.debug('system', 'All timers resumed')
@@ -792,7 +907,7 @@ export const TimeKeeper = {
     sensor.debug('TimeKeeper entering hibernation')
 
     // Stop quartz first
-    QuartzEngine.stop()
+    stopQuartz()
 
     // Clear timeline
     getTimeline().clear()
@@ -805,7 +920,7 @@ export const TimeKeeper = {
 
   reset: (): void => {
     // Stop quartz
-    QuartzEngine.stop()
+    stopQuartz()
 
     // Clear timeline
     getTimeline().clear()
@@ -814,11 +929,12 @@ export const TimeKeeper = {
     getMetricsState().update({hibernating: false})
 
     // Reset quartz metrics
-    QuartzEngine.metrics = {
+    q.metrics = {
       totalTicks: 0,
       missedTicks: 0,
       driftCompensations: 0,
-      executionErrors: 0
+      executionErrors: 0,
+      clockJumps: 0
     }
 
     sensor.info('system', 'TimeKeeper reset complete')
@@ -831,18 +947,18 @@ export const TimeKeeper = {
     const systemState = getMetricsState().get()
 
     return {
-      activeFormations: activeTimers.length,
+      activeFormations: timeline.activeCount(),
       totalFormations: timers.length,
       inRecuperation: timers.some(t => t.isInRecuperation),
       hibernating: systemState.hibernating,
-      quartzRunning: QuartzEngine.isRunning,
-      executionGroups: QuartzEngine.executionGroups.size,
+      quartzRunning: q.isRunning,
+      executionGroups: q.executionGroups.size,
       formations: timers,
       environment: TimerEnvironment,
-      quartzMetrics: QuartzEngine.metrics,
+      quartzMetrics: q.metrics,
 
       // Group statistics
-      groupStats: Array.from(QuartzEngine.executionGroups.entries()).map(
+      groupStats: Array.from(q.executionGroups.entries()).map(
         ([interval, ids]) => ({
           interval,
           timerCount: ids.size,
@@ -852,8 +968,8 @@ export const TimeKeeper = {
 
       // Precision tier breakdown
       precisionTiers: {
-        high: QuartzEngine.precisionGroups.get('high')?.size || 0,
-        standard: QuartzEngine.precisionGroups.get('standard')?.size || 0
+        high: q.precisionGroups.get('high')?.size || 0,
+        standard: q.precisionGroups.get('standard')?.size || 0
       }
     }
   }

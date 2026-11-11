@@ -8,7 +8,7 @@ import type {
   StateActionMetrics,
   Timer
 } from '../types/core'
-import {metricsState, type MetricsState} from './metrics-state'
+import type {MetricsState} from './metrics-state'
 import {payloadState} from './payload-state'
 import type {StateKey} from '../types/core'
 import {createStore} from './create-store'
@@ -166,51 +166,109 @@ export const subscribers = {
 }
 
 // scheduled task store
+//
+// activeTimerCount is kept incrementally. add()/forget() used to rebuild
+// `getAll().filter(active)` and push the count through metricsState.update()
+// (a full state spread + flag recompute) on EVERY timer add or removal -
+// so arming a debounce cost more the more timers were already active
+// (measured: 25us per call at 500 timers, 175us at 8,000). The count is now
+// one integer adjusted in place; metricsState reads it via
+// timeline.activeCount() when it reports (getMetrics / the breathing tick).
+let activeTimerCount = 0
+
+const clearTimerHandles = (timer: Timer): void => {
+  if (timer.timeoutId) clearTimeout(timer.timeoutId)
+  if (timer.recuperationInterval) clearTimeout(timer.recuperationInterval)
+}
+
 export const timeline = {
   add: (timer: Timer): void => {
     if (!timer.id) return
+    const previous = timelineStore.get(timer.id)
+    if (previous?.status === 'active') activeTimerCount--
+    if (timer.status === 'active') activeTimerCount++
     timelineStore.set(timer.id, timer)
-
-    // Update active formations count in metrics state
-    const activeCount = timelineStore
-      .getAll()
-      .filter(t => t.status === 'active').length
-    metricsState.update({activeFormations: activeCount})
   },
 
   get: (id: StateKey): Timer | undefined => timelineStore.get(id),
 
   forget: (id: StateKey): boolean => {
-    const timers = timelineStore.getAll().filter(timer => timer.id === id)
-    timers.forEach(timer => {
-      if (timer.timeoutId) clearTimeout(timer.timeoutId)
-      if (timer.recuperationInterval) clearTimeout(timer.recuperationInterval)
-    })
-
-    const result = timelineStore.forget(id)
-
-    // Update active formations count
-    const activeCount = timelineStore
-      .getAll()
-      .filter(t => t.status === 'active').length
-    metricsState.update({activeFormations: activeCount})
-
-    return result
+    const timer = timelineStore.get(id)
+    if (!timer) return false
+    clearTimerHandles(timer)
+    if (timer.status === 'active') activeTimerCount--
+    return timelineStore.forget(id)
   },
 
   clear: (): void => {
-    timelineStore.getAll().forEach(timer => {
-      if (timer.timeoutId) clearTimeout(timer.timeoutId)
-      if (timer.recuperationInterval) clearTimeout(timer.recuperationInterval)
-    })
+    timelineStore.getAll().forEach(clearTimerHandles)
     timelineStore.clear()
-    metricsState.update({activeFormations: 0})
+    activeTimerCount = 0
   },
 
   getAll: (): Timer[] => timelineStore.getAll(),
 
   getActive: (): Timer[] => {
     return timelineStore.getAll().filter(timer => timer.status === 'active')
+  },
+
+  /** Number of active timers - O(1), see activeTimerCount above */
+  activeCount: (): number => activeTimerCount
+}
+
+// Quartz engine state (cyre-timekeeper.ts). Lives here rather than as
+// fields on an engine object inside the component, so the engine itself is
+// plain functions over context state like the rest of Cyre - and so the
+// rest of the app can see it (TimeKeeper.status() reports from here).
+export interface QuartzState {
+  handle: ReturnType<typeof setTimeout> | ReturnType<typeof setImmediate> | null
+  isImmediateMode: boolean
+  lastScheduledDelay: number
+  isRunning: boolean
+  lastTickTime: number
+  // Date.now() instant the currently scheduled tick is due - lets keep()
+  // skip a wake-up when the engine will already tick before the new timer
+  nextWakeAt: number
+  // Wall-clock/monotonic pair from the previous tick - clock-jump detection
+  lastWallTime: number
+  lastMonoTime: number
+  // Source of Timer._token - identifies ONE keep() of a timer id, so the
+  // engine can tell "the timer I executed" from "a newer timer that was
+  // kept under the same id while my callback was still running"
+  tokenSequence: number
+  // Timers currently mid-execution - prevents an overlapping tick from
+  // re-entering a timer whose async callback hasn't settled yet
+  dispatching: Set<string>
+  executionGroups: Map<number, Set<string>>
+  precisionGroups: Map<'high' | 'standard', Set<string>>
+  metrics: {
+    totalTicks: number
+    missedTicks: number
+    driftCompensations: number
+    executionErrors: number
+    clockJumps: number
+  }
+}
+
+export const quartzState: QuartzState = {
+  handle: null,
+  isImmediateMode: false,
+  lastScheduledDelay: 0,
+  isRunning: false,
+  lastTickTime: 0,
+  nextWakeAt: 0,
+  lastWallTime: 0,
+  lastMonoTime: 0,
+  tokenSequence: 0,
+  dispatching: new Set<string>(),
+  executionGroups: new Map<number, Set<string>>(),
+  precisionGroups: new Map<'high' | 'standard', Set<string>>(),
+  metrics: {
+    totalTicks: 0,
+    missedTicks: 0,
+    driftCompensations: 0,
+    executionErrors: 0,
+    clockJumps: 0
   }
 }
 
@@ -239,6 +297,14 @@ export const callTracker = Object.freeze({
     callCount = 0
     return count
   }
+})
+
+// Per-process monotonic sequence for dispatch correlation ids (was a
+// module-local counter inside cyre-dispatch.ts)
+let dispatchSequence = 0
+
+export const dispatchCounter = Object.freeze({
+  next: (): number => dispatchSequence++
 })
 
 // Export readonly stores

@@ -35,7 +35,7 @@ import {cloudState} from './context/cloud-state'
     Reactive event manager
     C.Y.R.E ~/`SAYER`/
     Q0.0U0.0A0.0N0.0T0.0U0.0M0 - I0.0N0.0C0.0E0.0P0.0T0.0I0.0O0.0N0.0S0
-    Version 4.6.0 2026 with Intelligent System Orchestration
+    Version 4.8.3 2026 with Intelligent System Orchestration
 
     Intelligent system processes:
     - Adaptive breathing with stress-responsive adjustments
@@ -199,6 +199,14 @@ const init = async (
 }> => {
   try {
     if (metricsState.isInit()) {
+      // cyre.clear() keeps the system initialized but TimeKeeper.reset()
+      // inside it removes every timer, the breathing loop included. This
+      // early return used to leave it that way: after any clear(), stress
+      // tracking and recuperation stayed off until a hard reset().
+      if (!timeline.get(BREATHING_TIMER_ID)) {
+        initializeBreathing()
+        TimeKeeper.resume()
+      }
       sensor.sys('System already initialized')
       return {ok: true, payload: Date.now(), message: MSG.ONLINE}
     }
@@ -231,6 +239,8 @@ const init = async (
   }
 }
 
+const BREATHING_TIMER_ID = 'system-breathing'
+
 /**
  * Initialize breathing system with metrics integration
  */
@@ -249,7 +259,7 @@ const initializeBreathing = (): void => {
       }
     },
     true,
-    'system-breathing',
+    BREATHING_TIMER_ID,
     1000
   )
 
@@ -302,9 +312,20 @@ const action = (
 /**
  * Call execution with pre-pipeline protections
  */
-export const call = async (
+export const call = (
   id: string,
   payload?: ActionPayload
+): Promise<CyreResponse> => callChained(id, payload, 0)
+
+/**
+ * call() with an IntraLink hop depth. Internal: cyre-dispatch.ts's
+ * followIntraLink uses it so a chain's depth survives each hop (see the
+ * note there). Everything else goes through call().
+ */
+export const callChained = async (
+  id: string,
+  payload: ActionPayload | undefined,
+  chainDepth: number
 ): Promise<CyreResponse> => {
   // Cheapest possible hot-path cost - a single module-level integer
   // increment (see context/state.ts's callTracker), counting every call
@@ -320,7 +341,8 @@ export const call = async (
       return {
         ok: false,
         payload: null,
-        message: `${MSG.UNABLE_TO_COMPLY}: ${id}`
+        message: `${MSG.UNABLE_TO_COMPLY}: ${id}`,
+        status: 'rejected'
       }
     }
 
@@ -330,14 +352,16 @@ export const call = async (
       return {
         ok: false,
         payload: null,
-        message: `${MSG.CALL_INVALID_ID}: ${id}`
+        message: `${MSG.CALL_INVALID_ID}: ${id}`,
+        status: 'rejected'
       }
     } else if (action._isBlocked) {
       sensor.critical(`${MSG.CALL_NOT_RESPONDING}: ${id}`)
       return {
         ok: false,
         payload: null,
-        message: `${MSG.CALL_NOT_RESPONDING}: ${id}`
+        message: `${MSG.CALL_NOT_RESPONDING}: ${id}`,
+        status: 'rejected'
       }
     }
 
@@ -355,7 +379,8 @@ export const call = async (
         return {
           ok: false,
           payload: undefined,
-          message: messages.join(', ')
+          message: messages.join(', '),
+          status: 'rejected'
         }
       }
     }
@@ -373,7 +398,7 @@ export const call = async (
 
     // Fast path detection
     if (action._hasFastPath) {
-      return await useDispatch(action, req)
+      return await useDispatch(action, req, chainDepth)
     }
 
     // THROTTLE: reserves its slot SYNCHRONOUSLY, before any await - this
@@ -413,13 +438,14 @@ export const call = async (
         return {
           ok: false,
           payload: undefined,
-          message: `Call throttled - retry available in ${remaining}ms`
+          message: `Call throttled - retry available in ${remaining}ms`,
+          status: 'throttled'
         }
       }
 
       io.touch(action.id, {_throttleReservedAt: currentTime})
 
-      const result = await processCall(action, req)
+      const result = await processCall(action, req, chainDepth)
 
       if (!result.ok) {
         // Roll back the reservation - this attempt didn't actually
@@ -453,31 +479,41 @@ export const call = async (
       // Store in buffer state (temporary) - ultra-fast set
       bufferState.set(action.id, req)
 
+      // The entry of the window that is still OPEN, if any. A window whose
+      // callback has already started dispatching has detached its entry
+      // (pendingState.take), so a call arriving during that dispatch gets
+      // undefined here and opens a new window below.
       const existingPending = pendingState.get(action.id)
 
+      // Re-arm: drop the running timer (if any) and start the wait again.
+      // When that timer is mid-dispatch this only removes it from the
+      // timeline - its callback finishes normally and resolves its own
+      // (detached) callers.
       if (timeline.get(debounceId)) {
         TimeKeeper.forget(debounceId)
+      }
 
-        const debounceStart = action._debounceStart || Date.now()
-        if (action.maxWait && Date.now() - debounceStart >= action.maxWait) {
-          // bufferState.get() already returns the raw payload (not a
-          // wrapper) - has() distinguishes "no entry" from "entry exists
-          // and its payload happens to be falsy/undefined"
-          const tempPayload = bufferState.has(action.id)
-            ? bufferState.get(action.id)
-            : req
-          bufferState.forget(action.id)
-          io.touch(action.id, {_debounceStart: undefined})
-
-          const result = await processCall(action, tempPayload)
-          // The timer this window's OTHER callers were waiting on just got
-          // cancelled above (TimeKeeper.forget) - without this, they'd
-          // share a promise that would now never resolve on its own.
-          pendingState.settle(action.id, result)
-          return result
-        }
-      } else {
+      const debounceStart = action._debounceStart
+      if (!debounceStart) {
         io.touch(action.id, {_debounceStart: Date.now()})
+      } else if (action.maxWait && Date.now() - debounceStart >= action.maxWait) {
+        // maxWait reached: flush now instead of waiting again.
+        // bufferState.get() already returns the raw payload (not a
+        // wrapper) - has() distinguishes "no entry" from "entry exists
+        // and its payload happens to be falsy/undefined"
+        const tempPayload = bufferState.has(action.id)
+          ? bufferState.get(action.id)
+          : req
+        bufferState.forget(action.id)
+        io.touch(action.id, {_debounceStart: undefined})
+        // This window's other callers were waiting on the timer cancelled
+        // above - detach their entry before dispatching and resolve it
+        // with this flush's result
+        const flushed = pendingState.take(action.id)
+
+        const result = await processCall(action, tempPayload)
+        flushed?.resolve(result)
+        return result
       }
 
       const {promise} = existingPending ?? pendingState.create(action.id)
@@ -485,37 +521,41 @@ export const call = async (
       TimeKeeper.keep(
         action.debounce,
         async () => {
+          // The window closes here: detach its callers and payload before
+          // the (possibly slow) dispatch, so anything that arrives while
+          // it runs belongs to the next window
+          const entry = pendingState.take(action.id)
+          const latestPayload = bufferState.has(action.id)
+            ? bufferState.get(action.id)
+            : req
+          bufferState.forget(action.id)
+
           try {
-            // Same has()/get() pattern as above - bufferState.get() already
-            // returns the raw payload
-            const latestPayload = bufferState.has(action.id)
-              ? bufferState.get(action.id)
-              : req
             const currentAction = io.get(action.id)
             if (!currentAction) {
-              pendingState.settle(action.id, {
+              entry?.resolve({
                 ok: false,
                 payload: null,
-                message: 'Debounced execution failed: channel no longer exists'
+                message: 'Debounced execution failed: channel no longer exists',
+                status: 'cancelled'
               })
               return
             }
 
-            bufferState.forget(action.id)
             io.touch(action.id, {_debounceStart: undefined})
 
             const result = await processCall(currentAction, latestPayload)
-            pendingState.settle(action.id, result)
+            entry?.resolve(result)
             return result
           } catch (error) {
-            bufferState.forget(action.id)
             const errorResult: CyreResponse = {
               ok: false,
               payload: null,
               message: `Debounced execution failed: ${error}`,
-              error: String(error)
+              error: String(error),
+              status: 'failed'
             }
-            pendingState.settle(action.id, errorResult)
+            entry?.resolve(errorResult)
             return errorResult
           }
         },
@@ -527,73 +567,88 @@ export const call = async (
     }
 
     // BUFFER: shares ONE settle promise per window, same mechanism as
-    // debounce above. Known limitation: a call landing in the narrow gap
-    // between this window's dispatch STARTING and settle() resolving will
-    // attach to and resolve with THIS window's result, even though (per
-    // the reopen logic below) their payload actually carries into the
-    // NEXT window - see src/context/pending-state.ts for the full note.
+    // debounce above. A call that lands while a window's callback is still
+    // dispatching belongs to the NEXT window: that window's payload and
+    // callers were detached when it closed, so the late call starts a new
+    // buffer entry and a new pending promise, and the callback opens the
+    // next window for it when its dispatch finishes.
     if (action.buffer && action.buffer.window > 0) {
       // Same shape as _throttleCount/_debounceCount above.
       io.touch(action.id, {_bufferCount: (action._bufferCount || 0) + 1})
 
       const bufferId = `buffer-${action.id}`
       const bufferConfig = action.buffer
+      const channelId = action.id
 
-      const existingPending = pendingState.get(action.id)
+      const existingPending = pendingState.get(channelId)
+
+      // Use dedicated append method for buffer strategy
+      if (bufferConfig.strategy === 'append') {
+        bufferState.append(channelId, req)
+      } else {
+        bufferState.set(channelId, req) // Default overwrite
+      }
 
       if (!timeline.get(bufferId)) {
         // A named, self-recursive opener rather than a single inline
         // TimeKeeper.keep call: if a new payload lands while this window's
         // callback is still dispatching (processCall can take a while),
-        // the window below re-opens itself for that payload instead of
-        // leaving it stranded with nothing scheduled to collect it.
+        // the window re-opens itself for that payload instead of leaving
+        // it stranded with nothing scheduled to collect it.
         const openBufferWindow = (): void => {
           TimeKeeper.keep(
             bufferConfig.window,
             async () => {
-              // bufferState.get() returns the raw payload directly (not a
-              // wrapper) - has() is what tells us whether an entry exists
-              // at all, since the payload itself may legitimately be
-              // falsy/undefined. getTimestamp() is the separate signal for
-              // "has this entry been overwritten since I last looked at it".
-              const hadEntry = bufferState.has(action.id)
-              const finalPayload = hadEntry ? bufferState.get(action.id) : req
-              const snapshotTimestamp = bufferState.getTimestamp(action.id)
+              // The window closes here. Take its payload and its callers
+              // OUT of the shared stores before dispatching: with the
+              // 'append' strategy a call arriving mid-dispatch used to be
+              // appended onto the batch already being delivered, and the
+              // next window then delivered those items a second time.
+              const entry = pendingState.take(channelId)
+              const hadEntry = bufferState.has(channelId)
+              const finalPayload = hadEntry ? bufferState.get(channelId) : req
+              bufferState.forget(channelId)
 
-              const settleBuffer = (): void => {
-                if (!bufferState.has(action.id)) return // already gone
-
-                if (bufferState.getTimestamp(action.id) === snapshotTimestamp) {
-                  // Nothing new arrived during dispatch - safe to clear
-                  bufferState.forget(action.id)
-                } else {
-                  // A call landed mid-dispatch after this window's timer
-                  // was already committed to firing once (repeat: 1) and
-                  // self-removing - open the next window for it now rather
-                  // than losing it or silently folding it into whatever
-                  // window happens to be created by some later call
+              // Whatever arrived during the dispatch needs a window of
+              // its own
+              const reopenIfNeeded = (): void => {
+                if (bufferState.has(channelId) && io.get(channelId)) {
                   openBufferWindow()
                 }
               }
 
               try {
-                const result = await processCall(action, finalPayload)
-                // Settle THIS window's waiters with THIS window's result
-                // before deciding whether a new window needs to open -
-                // a caller who lands in the reopened window gets its own
-                // new pending promise the next time this branch runs.
-                pendingState.settle(action.id, result)
-                settleBuffer()
+                // Look the channel up now, by id - not the record this
+                // window was opened with. forget() + re-register between
+                // open and fire used to deliver the old buffered payload
+                // to the NEW channel's handlers under the old config.
+                const live = io.get(channelId)
+                if (!live) {
+                  bufferState.forget(channelId)
+                  const gone: CyreResponse = {
+                    ok: false,
+                    payload: null,
+                    message: 'Buffered execution failed: channel no longer exists',
+                    status: 'cancelled'
+                  }
+                  entry?.resolve(gone)
+                  return gone
+                }
+
+                const result = await processCall(live, finalPayload)
+                entry?.resolve(result)
+                reopenIfNeeded()
                 return result
               } catch (error) {
                 const errorResult: CyreResponse = {
                   ok: false,
                   payload: null,
                   message: `Buffer execution failed: ${error}`,
-                  error: String(error)
+                  error: String(error),
+                  status: 'failed'
                 }
-                pendingState.settle(action.id, errorResult)
-                settleBuffer()
+                entry?.resolve(errorResult)
+                reopenIfNeeded()
                 return errorResult
               }
             },
@@ -605,19 +660,12 @@ export const call = async (
         openBufferWindow()
       }
 
-      // Use dedicated append method for buffer strategy
-      if (bufferConfig.strategy === 'append') {
-        bufferState.append(action.id, req)
-      } else {
-        bufferState.set(action.id, req) // Default overwrite
-      }
-
-      const {promise} = existingPending ?? pendingState.create(action.id)
+      const {promise} = existingPending ?? pendingState.create(channelId)
       return promise
     }
 
     // Direct execution - payload will be saved in processCall -> dispatch
-    return await processCall(action, req)
+    return await processCall(action, req, chainDepth)
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error)
     sensor.error(id, errorMessage, 'call-execution')
@@ -625,7 +673,8 @@ export const call = async (
       ok: false,
       payload: null,
       message: `Call failed: ${errorMessage}`,
-      error: errorMessage
+      error: errorMessage,
+      status: 'failed'
     }
   }
 }
@@ -651,6 +700,14 @@ const forget = (id: string): boolean => {
     // (execution/precision groups, in-flight dispatch guard) for this id,
     // which a bare timeline.forget() leaves stale
     TimeKeeper.forget(id)
+    // ...and the channel's protection timers, which are NOT named by the
+    // bare id (see the debounce/buffer branches in call()). They used to
+    // survive forget(): the window fired later anyway, and if the id had
+    // been re-registered by then, the old buffered payload was delivered
+    // to the new channel.
+    TimeKeeper.forget(`debounce-${id}`)
+    TimeKeeper.forget(`buffer-${id}`)
+    bufferState.forget(id)
     // Keep the path engine's index in sync too - otherwise a forgotten
     // channel's id lingers in pathToChannels/the path tree and can still
     // surface from pathPlugin.find/on/bulkCall after it's gone
@@ -662,7 +719,8 @@ const forget = (id: string): boolean => {
     pendingState.forget(id, {
       ok: false,
       payload: null,
-      message: `Debounced/buffered call cancelled - channel ${id} was forgotten before its window settled`
+      message: `Debounced/buffered call cancelled - channel ${id} was forgotten before its window settled`,
+      status: 'cancelled'
     })
 
     // Remove from groups
@@ -781,7 +839,8 @@ const clearDomainState = (): void => {
     ok: false,
     payload: null,
     message:
-      'Debounced/buffered call cancelled - system was reset before its window settled'
+      'Debounced/buffered call cancelled - system was reset before its window settled',
+    status: 'cancelled'
   })
   // Same reasoning as bufferState - pathEngine keeps its own foreign-key
   // indexes (path/segment/depth -> channel id, plus the tree) separate

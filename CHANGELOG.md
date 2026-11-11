@@ -1,5 +1,57 @@
 # Changelog
 
+## 4.8.3
+
+Fixes from `claude/cyre-analysis-2026-11.md`. Regression tests are in `test/cyre-core-fixes.test.ts`.
+
+### Behaviour changes to check in your app
+
+- **Multi-handler `ok`** - a call where every handler fails is now `ok: false`. `errorStrategy: 'continue'` used to force
+  `ok: true` (with a `null` payload). It now only means "keep running the remaining handlers".
+- **`dispatch: 'race'`** resolves with the first handler to succeed, not the first to settle. A fast failure no longer
+  beats a slower success.
+- **A call with no payload** delivers the channel's default `payload`, else `undefined`, on every channel. Channels with
+  a protection or talent used to re-send the last payload, while fast-path channels did not. Use `state: true` for a
+  channel that should re-send its current value. An explicit `null` is delivered as `null`.
+- **`selector` / `transform` returning `undefined`** now delivers `undefined`. The original payload used to pass through.
+- **`detectChanges` and `cyre.hasChanged()`** compare plain objects, arrays and Dates by value (up to 8 levels deep)
+  instead of one level by reference.
+- **`buffer` with `throttle` or `debounce`** is rejected at registration. The buffer was silently ignored before.
+- **`repeat: 0`** no longer executes once.
+- **`cyre.pause()`** with no id leaves the breathing timer running.
+- A timer callback that throws uses up one of a counted timer's repeats. A one-shot timer used to retry forever.
+
+### Added
+
+- `CyreResponse.status`: `'executed' | 'failed' | 'skipped' | 'throttled' | 'scheduled' | 'rejected' | 'cancelled'`.
+- `detectChanges: (previous, next) => boolean` - your own comparator.
+- `intraLink: false` on a channel - its handler's return value is never read as an IntraLink signal.
+
+### Fixed
+
+- A debounced call that landed while the previous window's handler was still running was lost and resolved with the
+  previous window's result. Same for buffer, where `'append'` also redelivered the earlier batch.
+- `cyre.forget(id)` or `TimeKeeper.pause(id)` from inside that timer's own callback was undone when the callback returned.
+- An IntraLink cycle (`a -> b -> a`) never stopped: the 10-hop guard was always handed depth 0.
+- `cyre.forget(id)` left the channel's debounce and buffer timers running; an old buffered payload could be delivered to
+  a re-registered channel.
+- Interval timers kept dispatching a channel's old configuration after it was re-registered.
+- `cyre.clear()` followed by `cyre.init()` left breathing off.
+- A synchronous throw in one parallel handler skipped the remaining handlers.
+- `dispatchTimeout` was ignored on single-handler channels.
+- Multi-handler failures were not counted in `_errorCount` or reported to `useMetrics`.
+- `required: true` rejected `Date`, `Map`, `Set` and class instances as "empty object".
+- A backward step of the system clock stalled every interval and debounce by the size of the step.
+- Recuperation flapped on and off when stress hovered at the threshold; it now exits only below `stress.medium`.
+
+### Performance
+
+- Arming or removing a timer no longer scans the timeline or rewrites metrics state: ~4 us per debounced call at any
+  timer count (was 25 us at 500 active timers, 175 us at 8,000).
+- Per-channel `errors` is a bounded list of the last 10 instead of an ever-growing array copied on each failure.
+- Stress calculation no longer goes through a `JSON.stringify`-keyed memoize; metrics state is frozen on write, not on
+  every read.
+
 ## Unreleased (4.8.0)
 
 ### Added

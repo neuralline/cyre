@@ -14,7 +14,6 @@ import type {
   CyreUserConfig
 } from '../types/system'
 import type {Priority, StateKey} from '../types/core'
-import {memoize} from '../libs/utils'
 import {io, subscribers, timeline, callTracker} from './state'
 import {scheduleState} from './schedule-state'
 import {orchestrationState} from './orchestration-state'
@@ -46,61 +45,55 @@ import {metricsStream} from './metrics-stream'
 const metricsStore = createStore<MetricsState>()
 metricsStore.set('quantum', defaultMetrics)
 
-// Memoized selectors for performance
-//
-// `limits` is now a real parameter (was a direct BREATHING.LIMITS read)
-// so this stays correct once limits are user-configurable via
-// cyre.init(userConfig) - the memoize cache is keyed off every argument,
-// so a config change naturally produces a fresh cache entry instead of
-// silently returning a stress calculation based on stale limits for the
-// same (metrics, performance) pair.
-const getStressLevel = memoize(
-  (
-    metrics: SystemMetrics,
-    performance: PerformanceMetrics,
-    limits: CyreConfig['breathing']['limits']
-  ): SystemStress => {
-    // Calculate stress from system metrics with improved sensitivity
-    const cpuStress = Math.min(1, (metrics.cpu || 0) / (limits.maxCpu * 0.7))
-    const memoryStress = Math.min(
-      1,
-      (metrics.memory || 0) / (limits.maxMemory * 0.7)
-    )
-    const eventLoopStress = Math.min(
-      1,
-      (metrics.eventLoop || 0) / (limits.maxEventLoop * 0.7)
-    )
-    const callRateStress = Math.min(
-      1,
-      (performance.callsPerSecond || 0) / (limits.maxCallRate * 0.7)
-    )
+// Stress from raw readings. Plain function: this used to be wrapped in
+// memoize(), whose cache key is JSON.stringify(args) - the readings change
+// on every breathing tick, so it never hit and paid a stringify (plus an
+// ever-growing cache entry) per tick for nothing.
+const getStressLevel = (
+  metrics: SystemMetrics,
+  performance: PerformanceMetrics,
+  limits: CyreConfig['breathing']['limits']
+): SystemStress => {
+  // Calculate stress from system metrics with improved sensitivity
+  const cpuStress = Math.min(1, (metrics.cpu || 0) / (limits.maxCpu * 0.7))
+  const memoryStress = Math.min(
+    1,
+    (metrics.memory || 0) / (limits.maxMemory * 0.7)
+  )
+  const eventLoopStress = Math.min(
+    1,
+    (metrics.eventLoop || 0) / (limits.maxEventLoop * 0.7)
+  )
+  const callRateStress = Math.min(
+    1,
+    (performance.callsPerSecond || 0) / (limits.maxCallRate * 0.7)
+  )
 
-    // Weight the maximum stress component more heavily
-    const maxStress = Math.max(
-      cpuStress,
-      memoryStress,
-      eventLoopStress,
-      callRateStress
-    )
+  // Weight the maximum stress component more heavily
+  const maxStress = Math.max(
+    cpuStress,
+    memoryStress,
+    eventLoopStress,
+    callRateStress
+  )
 
-    return {
-      cpu: cpuStress,
-      memory: memoryStress,
-      eventLoop: eventLoopStress,
-      callRate: callRateStress,
-      // Combined stress with emphasis on max component
-      combined: Math.min(
-        1,
-        (cpuStress +
-          memoryStress +
-          eventLoopStress +
-          callRateStress +
-          maxStress * 2) /
-          6
-      )
-    }
+  return {
+    cpu: cpuStress,
+    memory: memoryStress,
+    eventLoop: eventLoopStress,
+    callRate: callRateStress,
+    // Combined stress with emphasis on max component
+    combined: Math.min(
+      1,
+      (cpuStress +
+        memoryStress +
+        eventLoopStress +
+        callRateStress +
+        maxStress * 2) /
+        6
+    )
   }
-)
+}
 
 // Calculate breathing rate based on stress level - `cfg` was a direct
 // BREATHING.RATES/BREATHING.STRESS.CRITICAL read, now the live (possibly
@@ -371,8 +364,9 @@ export const metricsState = {
    * Get current metrics state (read-only)
    */
   get: (): Readonly<MetricsState> => {
-    const state = metricsStore.get('quantum') || defaultMetrics
-    return Object.freeze(state)
+    // Frozen once at write time (update() below), not on every read -
+    // get() runs on every quartz tick
+    return metricsStore.get('quantum') || defaultMetrics
   },
 
   /**
@@ -400,7 +394,7 @@ export const metricsState = {
     // Recompute flags whenever state changes
     next.flags = computeSystemFlags(next)
 
-    metricsStore.set('quantum', next)
+    metricsStore.set('quantum', Object.freeze(next))
     return next
   },
 
@@ -451,6 +445,16 @@ export const metricsState = {
         current.config.breathing
       )
 
+      // Hysteresis: enter recuperation above `high`, leave it only once
+      // stress has dropped below `medium`. With a single threshold, load
+      // hovering around `high` flipped the whole system between accepting
+      // and rejecting calls once per breathing tick.
+      const stressCfg = current.config.breathing.stress
+      const exitThreshold = Math.min(stressCfg.medium, stressCfg.high)
+      const isRecuperating = current.breathing.isRecuperating
+        ? stress.combined >= exitThreshold
+        : stress.combined > stressCfg.high
+
       const breathing: BreathingState = {
         ...current.breathing,
         breathCount: current.breathing.breathCount + 1,
@@ -458,12 +462,9 @@ export const metricsState = {
         stress: stress.combined,
         currentRate: newRate,
         nextBreathDue: now + newRate,
-        isRecuperating: stress.combined > current.config.breathing.stress.high,
+        isRecuperating,
         recuperationDepth: Math.min(1, stress.combined),
-        pattern:
-          stress.combined > current.config.breathing.stress.high
-            ? 'RECOVERY'
-            : 'NORMAL'
+        pattern: isRecuperating ? 'RECOVERY' : 'NORMAL'
       }
 
       // BREATHING AUTHORITY: Set system flags based on evaluation
@@ -742,7 +743,7 @@ export const metricsState = {
           // Alias kept for callers that already read stores.subscribers
           subscribers: subscriptionStats.subscribedChannels,
           timeline: timeline.getAll().length,
-          activeFormations: state.activeFormations,
+          activeFormations: timeline.activeCount(),
           // scheduleState/orchestrationState are domain-level registries
           // that sit alongside the shared TimeKeeper timeline (see
           // context/schedule-state.ts, context/orchestration-state.ts) -
@@ -939,6 +940,9 @@ export const updateBreathingFromMetrics = async (): Promise<void> => {
 
     const current = metricsState.get()
     metricsState.update({
+      // timeline no longer pushes this on every timer add/forget (see
+      // context/state.ts) - refreshed here, once per breathing tick
+      activeFormations: timeline.activeCount(),
       performance: {
         ...current.performance,
         callsTotal: current.performance.callsTotal + calls,

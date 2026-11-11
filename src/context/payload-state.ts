@@ -352,31 +352,65 @@ export const payloadState = {
 }
 
 // Fast shallow equality check for payload comparison
-const fastEquals = (a: any, b: any): boolean => {
+// Structural comparison, bounded in depth.
+//
+// This used to compare ONE level deep by reference: two payloads that were
+// equal but freshly built ({user: {id: 1}} twice) counted as "changed", so
+// detectChanges never deduped anything nested. It now recurses through
+// plain objects and arrays, compares Dates by time, and stops at
+// MAX_COMPARE_DEPTH - below that it falls back to reference equality, which
+// also keeps a cyclic payload from recursing forever. Mismatches exit on
+// the first difference, so a changed payload stays cheap; only a payload
+// that really is equal pays for the full walk, and that walk is what saves
+// the handler execution.
+//
+// Not detectable here: mutating the SAME object you passed last time. Cyre
+// stores the reference, not a copy, so there is no "before" to compare
+// against - pass a new object, or give detectChanges a comparator.
+const MAX_COMPARE_DEPTH = 8
+
+const fastEquals = (a: any, b: any, depth = 0): boolean => {
   if (a === b) return true
-  if (!a || !b) return false
+  if (a === null || b === null || a === undefined || b === undefined) {
+    return false
+  }
 
-  const typeA = typeof a
-  const typeB = typeof b
-  if (typeA !== typeB) return false
-  if (typeA !== 'object') return a === b
+  if (typeof a !== 'object' || typeof b !== 'object') {
+    // NaN is the one primitive that is not === to itself
+    return a !== a && b !== b
+  }
 
-  // Fast path for arrays
-  if (Array.isArray(a) && Array.isArray(b)) {
+  if (depth >= MAX_COMPARE_DEPTH) return false
+
+  const arrayA = Array.isArray(a)
+  if (arrayA !== Array.isArray(b)) return false
+
+  if (arrayA) {
     if (a.length !== b.length) return false
     for (let i = 0; i < a.length; i++) {
-      if (a[i] !== b[i]) return false
+      if (!fastEquals(a[i], b[i], depth + 1)) return false
     }
     return true
   }
 
-  // Shallow object comparison
+  if (a instanceof Date || b instanceof Date) {
+    return (
+      a instanceof Date && b instanceof Date && a.getTime() === b.getTime()
+    )
+  }
+
+  // Map/Set/class instances: no enumerable keys to compare meaningfully -
+  // only the same instance is "equal"
+  const protoA = Object.getPrototypeOf(a)
+  if (protoA !== Object.getPrototypeOf(b)) return false
+  if (protoA !== Object.prototype && protoA !== null) return false
+
   const keysA = Object.keys(a)
-  const keysB = Object.keys(b)
-  if (keysA.length !== keysB.length) return false
+  if (keysA.length !== Object.keys(b).length) return false
 
   for (const key of keysA) {
-    if (a[key] !== b[key]) return false
+    if (!(key in b)) return false
+    if (!fastEquals(a[key], b[key], depth + 1)) return false
   }
   return true
 }

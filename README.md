@@ -56,12 +56,14 @@ interface CyreResponse<T = any> {
   ok: boolean // did the handler actually run and succeed?
   payload: T // the handler's return value (or null)
   message: string // why - e.g. 'Throttled - retry available in 420ms'
+  status?: 'executed' | 'failed' | 'skipped' | 'throttled' | 'scheduled' | 'rejected' | 'cancelled'
   error?: boolean | string
   metadata?: {executionTime?: number; intraLink?: {...}; validationErrors?: string[]; ...}
 }
 
 const res = await cyre.call('api-call', query)
 if (!res.ok) console.warn(res.message) // no try/catch needed for protection rejections
+if (res.status === 'skipped') return // condition not met / nothing changed - not an error
 ```
 
 ### Requirements
@@ -351,7 +353,7 @@ cyre.on('process-data', payload => {
 })
 ```
 
-IntraLink only chains to a channel `id` that's actually registered - a handler returning `{id: 'not-a-real-channel'}` is treated as an ordinary return value, not a chain signal. Chains are also depth-limited (10 hops) to catch an accidental cycle rather than looping forever; the response's `metadata.intraLink`/`metadata.chainResult` fields let you inspect what a chain actually did.
+IntraLink only chains to a channel `id` that's actually registered - a handler returning `{id: 'not-a-real-channel'}` is treated as an ordinary return value, not a chain signal. If a handler returns domain data that happens to have that shape (say `{id: 'user-1'}` where `user-1` is also a channel), register its channel with `intraLink: false` and the return value is passed back untouched. Chains are also depth-limited (10 hops) to catch an accidental cycle rather than looping forever; the response's `metadata.intraLink`/`metadata.chainResult` fields let you inspect what a chain actually did.
 
 ## Functional Cyre with hooks
 
@@ -483,6 +485,8 @@ cyre.call('batch-upload', {file: 'a.txt'})
 cyre.call('batch-upload', {file: 'b.txt'})
 ```
 
+`buffer` cannot be combined with `throttle` or `debounce` on the same channel - `cyre.action()` rejects that at registration time.
+
 **Strategies**
 
 - `'overwrite'` (default) — each call replaces the previous payload; only the most recent call in the window is delivered.
@@ -519,13 +523,13 @@ A channel with more than one `.on` handler picks its dispatch strategy via `disp
 
 - `'parallel'` (default for 2+ handlers) — all handlers run concurrently; the result is collected per `collectResults` (`'first' | 'last' | 'all'`).
 - `'sequential'` — handlers run one after another, each independent of the others' return values.
-- `'race'` — the first handler to settle wins; the rest are left to resolve on their own.
+- `'race'` — the first handler to **succeed** wins; the rest are left to resolve on their own. The call fails only if every handler fails (or the timeout hits).
 - `'waterfall'` — each handler's return value becomes the next handler's input, chaining them together.
 
 ```typescript
 cyre.action({
   id: 'multi-handler',
-  dispatch: 'race' // Only the fastest handler result is used
+  dispatch: 'race' // Only the fastest successful handler result is used
 })
 
 cyre.on('multi-handler', async payload => {
@@ -550,7 +554,7 @@ cyre.on('waterfall-demo', payload => payload * 2)
 const res = await cyre.call('waterfall-demo', 3) // (3+1)*2 = 8
 ```
 
-**Error handling across strategies.** `errorStrategy` controls what happens when a handler throws: `'fail-fast'` stops immediately and the whole call fails; `'continue'` (the default for `parallel`/`sequential`) keeps going through the remaining handlers and reports a partial result. All four multi-handler strategies (including `waterfall`, as of the current implementation) track this consistently - the response's `message` reports `"X/Y handlers succeeded"` when some failed, `metadata.failedHandlers`/`metadata.successfulHandlers` give you the exact counts, and `ok` is `true` only when at least one handler succeeded (or `errorStrategy` is `'continue'`).
+**Error handling across strategies.** `errorStrategy` controls what happens when a handler throws: `'fail-fast'` stops immediately and the whole call fails; `'continue'` (the default for `parallel`/`sequential`) keeps going through the remaining handlers and reports a partial result. All four multi-handler strategies (including `waterfall`, as of the current implementation) track this consistently - the response's `message` reports `"X/Y handlers succeeded"` when some failed, `metadata.failedHandlers`/`metadata.successfulHandlers` give you the exact counts, and `ok` is `true` only when at least one handler succeeded. `'continue'` decides whether the remaining handlers still run after a failure, not whether the call counts as a success: if every handler throws, the call is `ok: false`. A `dispatchTimeout` set on a channel also applies when it has a single handler.
 
 ```typescript
 cyre.action({
@@ -579,7 +583,7 @@ state.prevReq // {name: 'Alice'} - the request before that one
 state.metadata // {requestCount, responseCount, status, lastRequestTime, ...}
 
 // Related helpers on the cyre instance itself:
-cyre.hasChanged('user-update', {name: 'Bob'}) // shallow-compares against .req
+cyre.hasChanged('user-update', {name: 'Bob'}) // deep-compares against .req
 cyre.getPrevious('user-update') // same as state.prevReq above
 ```
 
@@ -876,7 +880,13 @@ cyre.action({
   detectChanges: true // Skip execution if payload unchanged
 })
 
-// Shallow-equality comparison against the channel's previous request payload
+// Deep comparison (plain objects, arrays, Dates) against the channel's previous
+// request payload. Mutating the SAME object you passed last time is not
+// detectable - pass a new object, or decide for yourself:
+cyre.action({
+  id: 'position-update',
+  detectChanges: (previous, next) => previous?.x !== next.x || previous?.y !== next.y
+})
 ```
 
 ### System Breathing
@@ -1100,7 +1110,7 @@ cyre.shutdown()                          // Full system shutdown - calls process
 // Metrics & Monitoring
 cyre.getMetrics(channelId?: string)      // Get system or channel-specific metrics
 cyre.status()                            // Returns whether the system is hibernating
-cyre.hasChanged(id, payload)             // Shallow-compares payload against the channel's last request
+cyre.hasChanged(id, payload)             // Deep-compares payload against the channel's last request
 cyre.getPrevious(id)                     // The request payload before the most recent one
 cyre.getHistory(id)                      // Up to `history` previous request payloads, newest first (falls back to [prevReq] or [])
 

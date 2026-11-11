@@ -62,6 +62,9 @@ export interface Timer {
   // a paused calendar timer resumes by recomputing from the actual resume
   // time rather than resuming on a stale pre-pause interval.
   recompute?: (from: number) => number | undefined
+  // Identity of one TimeKeeper.keep() - see QuartzState.tokenSequence in
+  // context/state.ts. Two timers that share an id never share a token.
+  _token?: number
 }
 
 export interface TimekeeperMetrics {

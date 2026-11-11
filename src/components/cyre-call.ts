@@ -5,7 +5,7 @@ import {TimeKeeper} from './cyre-timekeeper'
 import {sensor} from '../components/sensor'
 import type {IO, ActionPayload, CyreResponse} from '../types/core'
 import {executePipeline} from '../schema/compile-pipeline'
-import payloadState from '../context/payload-state'
+import {io} from '../context/state'
 
 /*
 
@@ -23,16 +23,21 @@ import payloadState from '../context/payload-state'
  */
 export async function processCall(
   action: IO,
-  payload: ActionPayload | undefined
+  payload: ActionPayload | undefined,
+  // IntraLink hop depth - see followIntraLink in cyre-dispatch.ts
+  chainDepth = 0
 ): Promise<CyreResponse> {
   try {
-    // getReq(), not get() - get() returns the whole {req, res, prevReq,
-    // metadata} wrapper, which is truthy even when req itself is
-    // undefined (e.g. a keepPayload: false channel, or one that's never
-    // been called with a payload yet). That bug used to leak the wrapper
-    // object into the handler as "the payload" whenever both the call and
-    // the action itself had no payload to fall back on.
-    let finalPayload = payload ?? payloadState.getReq(action.id)
+    // The payload is exactly what call() resolved (explicit payload, else
+    // the channel's default, else - for a state channel - its current
+    // value). This used to add `?? payloadState.getReq(action.id)`, which
+    // made a no-payload call re-send the LAST payload on any channel with
+    // a protection or talent, while the same call on a fast-path channel
+    // delivered undefined - adding `throttle` to a channel changed what
+    // its handler received. It also replaced an explicit null with the
+    // last payload. Re-sending the current value is what `state: true` is
+    // for, and call() already does that.
+    let finalPayload = payload
 
     // EXECUTE TALENT PIPELINE (this was missing!)
     if (action._pipeline?.length) {
@@ -42,18 +47,29 @@ export async function processCall(
         return {
           ok: false,
           payload: pipelineResult.data,
-          message: pipelineResult.error || 'Pipeline execution failed'
+          message: pipelineResult.error || 'Pipeline execution failed',
+          status: pipelineResult.skipped ? 'skipped' : 'failed'
         }
       }
 
-      // Update payload with pipeline result
-      if (pipelineResult.data !== undefined) {
-        finalPayload = pipelineResult.data
-      }
+      // The pipeline's output IS the payload - including undefined (see
+      // executePipeline's note on selector/transform)
+      finalPayload = pipelineResult.data
     }
 
     // SCHEDULING LOGIC
     if (action._hasScheduling) {
+      // repeat: 0 registers the channel but never executes it (documented
+      // since 4.0). `action.repeat || 1` below turned 0 into 1.
+      if (action.repeat === 0) {
+        return {
+          ok: true,
+          payload: undefined,
+          message: 'Not executed: repeat is 0',
+          status: 'skipped'
+        }
+      }
+
       const scheduleDetails = [
         `interval:${action.interval || 0}ms`,
         action.delay !== undefined ? `delay:${action.delay}ms` : undefined,
@@ -70,11 +86,25 @@ export async function processCall(
       // it just no longer force-prints.
       sensor.debug(action.id, 'scheduled execution', scheduleDetails)
 
+      const channelId = action.id
+
       const result = TimeKeeper.keep(
         action.interval || 0,
-        async () => await useDispatch(action, finalPayload),
+        async () => {
+          // Look the channel up when the timer FIRES, by id. The callback
+          // used to close over the `action` record it was armed with, so
+          // an interval kept dispatching a channel's old configuration
+          // after it was re-registered - or kept firing "no subscriber"
+          // errors forever after it was forgotten.
+          const live = io.get(channelId)
+          if (!live || !live._hasScheduling || live._isBlocked) {
+            TimeKeeper.forget(channelId)
+            return undefined
+          }
+          return await useDispatch(live, finalPayload)
+        },
         action.repeat || 1,
-        action.id,
+        channelId,
         action.delay
       )
 
@@ -82,26 +112,29 @@ export async function processCall(
         return {
           ok: false,
           payload: undefined,
-          message: `Scheduling failed: ${result.error.message}`
+          message: `Scheduling failed: ${result.error.message}`,
+          status: 'failed'
         }
       }
 
       return {
         ok: true,
         payload: undefined,
-        message: 'Scheduled execution'
+        message: 'Scheduled execution',
+        status: 'scheduled'
       }
     }
 
     // DIRECT DISPATCH
-    return await useDispatch(action, finalPayload)
+    return await useDispatch(action, finalPayload, chainDepth)
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error)
     sensor.error(action.id, errorMessage, 'process-call-exception')
     return {
       ok: false,
       payload: undefined,
-      message: `Process call failed: ${errorMessage}`
+      message: `Process call failed: ${errorMessage}`,
+      status: 'failed'
     }
   }
 }

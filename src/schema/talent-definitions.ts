@@ -22,6 +22,9 @@ export interface TalentResult {
   data?: any
   error?: string
   blocking?: boolean
+  // The call was deliberately not run (condition not met, nothing changed)
+  // as opposed to failing validation - surfaces as status: 'skipped'
+  skipped?: boolean
   suggestions?: string[]
 }
 
@@ -107,7 +110,15 @@ export const talentOperators = new Map<string, TalentFunction>([
         }
       }
 
-      if (typeof payload === 'object' && Object.keys(payload).length === 0) {
+      // Only a PLAIN object can be "empty". Object.keys() is also [] for a
+      // Date, Map, Set or class instance, which made a perfectly good
+      // `new Date()` payload fail with "received empty object".
+      const proto =
+        typeof payload === 'object' ? Object.getPrototypeOf(payload) : undefined
+      if (
+        (proto === Object.prototype || proto === null) &&
+        Object.keys(payload).length === 0
+      ) {
         return {
           ok: false,
           error: 'Payload is required but received empty object',
@@ -152,7 +163,8 @@ export const talentOperators = new Map<string, TalentFunction>([
           return {
             ok: false,
             error: 'Condition not met - execution blocked',
-            blocking: true
+            blocking: true,
+            skipped: true
           }
         }
 
@@ -213,14 +225,21 @@ export const talentOperators = new Map<string, TalentFunction>([
       }
 
       try {
-        // Use the built-in hasChanged method from payload-state
-        const hasChanges = payloadState.hasChanged(action.id, payload)
+        // A comparator function decides for itself; `true` uses
+        // payload-state's deep comparison against the previous request
+        const hasChanges =
+          typeof action.detectChanges === 'function'
+            ? Boolean(
+                action.detectChanges(payloadState.getReq(action.id), payload)
+              )
+            : payloadState.hasChanged(action.id, payload)
 
         if (!hasChanges) {
           return {
             ok: false,
             error: 'No changes detected - execution blocked',
-            blocking: true
+            blocking: true,
+            skipped: true
           }
         }
 

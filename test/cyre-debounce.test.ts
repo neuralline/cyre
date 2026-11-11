@@ -170,12 +170,11 @@ describe('Cyre Debounce Protection', () => {
       const results = await Promise.all(promises)
 
       expect(handler).toHaveBeenCalledTimes(1)
-      // The last call's payload is a literal `null`, which processCall's
-      // `payload ?? payloadState.get(action.id)` treats as nullish and
-      // falls back to this channel's stored payload state - undefined
-      // here, since this channel never had a default payload or a prior
-      // successful execution
-      expect(handler).toHaveBeenCalledWith(undefined)
+      // The last call's payload is a literal `null` and that is what the
+      // handler gets. (It used to receive undefined: processCall's old
+      // `payload ?? payloadState.getReq(id)` treated an explicit null as
+      // "no payload" and substituted the channel's stored one.)
+      expect(handler).toHaveBeenCalledWith(null)
       expect(results.every(r => r.ok)).toBe(true)
       // All 5 callers share the identical settled result
       results.forEach(r => expect(r).toEqual(results[0]))

@@ -30,15 +30,14 @@
       test/protections/cyre-debounce.test.ts's "channel removal during
       debounce" and "clean up debounce timers properly" cases.
 
-      Known limitation (buffer only, not debounce): a call landing in the
-      narrow window between a buffer dispatch STARTING and its settle()
-      resolving will attach to that in-flight window's promise and
-      resolve with ITS result, even though (per the existing buffer
-      reopen logic in app.ts's call()) their payload actually gets carried
-      into the NEXT window. This mirrors a pre-existing ambiguity in the
-      buffer reopen design (that caller never got precise data back
-      before this change either) - flagged here rather than silently
-      left undocumented.
+      A window's entry is DETACHED (take()) the moment its deferred
+      callback starts dispatching, and resolved by that callback when the
+      dispatch finishes. A call that lands while a slow handler is still
+      running therefore finds no entry, opens the next window, and gets
+      that window's result - it used to attach to the window that had
+      already closed and resolve with a result its payload was never part
+      of (and, for debounce, the payload was then lost - see
+      stillCurrent() in components/cyre-timekeeper.ts).
 
 */
 
@@ -85,6 +84,24 @@ const settle = (id: string, result: CyreResponse): void => {
 }
 
 /**
+ * Detach and return the pending entry for this channel WITHOUT resolving
+ * it. The deferred callback calls this the moment its window closes,
+ * before it starts dispatching, and resolves the returned entry itself
+ * when the dispatch finishes.
+ *
+ * settle() alone left the entry registered for the whole (async) dispatch,
+ * so a call that arrived while a slow handler was still running attached
+ * to the window that had ALREADY closed and resolved with that window's
+ * result - for a payload that was not part of it. With the entry detached,
+ * such a call finds no pending entry and opens a new window of its own.
+ */
+const take = (id: string): PendingEntry | undefined => {
+  const entry = pending.get(id)
+  if (entry) pending.delete(id)
+  return entry
+}
+
+/**
  * Cancel the pending entry for this channel. Unlike a bare Map delete,
  * this RESOLVES the promise (with the given cancellation result) before
  * removing it - a caller that's already `await`ing this channel's call
@@ -114,6 +131,7 @@ const clear = (cancelResult?: CyreResponse): void => {
 export const pendingState = {
   get,
   create,
+  take,
   settle,
   forget,
   clear
