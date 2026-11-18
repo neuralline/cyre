@@ -11,7 +11,7 @@
  * 4. How does data flow between operators?
  */
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 class PipelineExecutionOrderTest {
   /**

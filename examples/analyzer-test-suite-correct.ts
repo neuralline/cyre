@@ -1,7 +1,7 @@
 // examples/analyzer-test-suite-corrected.ts
 // Corrected test suite with proper protection system validation
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import {metrics} from '../src/metrics/integration'
 
 /*

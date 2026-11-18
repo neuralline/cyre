@@ -2,6 +2,20 @@
 
 # Cyre's Dynamic and Live Features
 
+> **Written for Cyre v3/v4.** The concepts still apply, but the code uses the v4 API (`cyre.action`, talent fields, `{id, payload}` chaining, `cyre.lock()` freezing everything). For Cyre 5 see [CYRE-USAGE-GUIDE.md](CYRE-USAGE-GUIDE.md), [cyre-api-reference.md](cyre-api-reference.md) and [MIGRATION.md](../MIGRATION.md); the v4 API still runs as `cyre/compat`.
+
+## Dynamic registration in Cyre 5
+
+v5 keeps runtime registration, but makes it explicit per node:
+
+- **Before a node locks**, anything goes: `node.channel()`, `on()`, `forget()`, `branch()`.
+- **After `node.lock()`** (soft), the channel set is fixed but `on()` stays open - panels and widgets mounted later can still subscribe, and unsubscribe when they unmount.
+- **Features that register later** get their own branch. A branch that exists keeps registering until it locks itself, and a held branch registers on its first call: `cyre.branch('share', {load: () => import('./share').then(m => m.setup())})`.
+- **A panel created on first open**: give its opener channel a loader - `cyre.channel({id: 'help/open', load: () => import('./HelpPanel').then(m => m.create())})`. The first call creates the panel and is answered by it.
+- **Pause and resume**: `node.pause(id)` / `node.resume(id)` for a node's own timers; `control.pause()` for everything.
+
+See [CYRE-USAGE-GUIDE.md](CYRE-USAGE-GUIDE.md) section 8.
+
 <!-- @format -->
 
 Unlike Redux and other state management libraries that typically require static setup during initialization, Cyre offers powerful runtime capabilities that allow you to dynamically construct, modify, and manage your event system while your application is running. This makes Cyre exceptionally well-suited for applications that need to respond to changing requirements, such as apps with live data feeds, dynamic user interfaces, or systems that evolve based on user behavior.

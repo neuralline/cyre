@@ -19,7 +19,7 @@
 // adding one: under the current global scheme, a single noisy channel's
 // stress is indistinguishable from system-wide overload to every other
 // channel's canCall() gate.
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 import {metricsState} from '../src/context/metrics-state'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))

@@ -26,7 +26,7 @@
 // of that). computeNextOccurrence() and TimeKeeper are still internal, so
 // those two stay direct module imports for the pure-math and armed-timer
 // checks in sections 1 and 2d.
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 import {computeNextOccurrence} from '../src/components/cyre-calendar'
 import {TimeKeeper} from '../src/components/cyre-timekeeper'
 

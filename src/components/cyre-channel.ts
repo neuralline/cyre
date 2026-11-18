@@ -1,4 +1,4 @@
-// src/components/cyre-actions.ts
+// src/components/cyre-channel.ts
 // Streamlined action registration with compile-pipeline integration
 
 import {sensor} from '../components/sensor'
@@ -12,7 +12,7 @@ import {optimizeActionIfExists} from './cyre-on'
 
 /*
 
-      C.Y.R.E - A.C.T.I.O.N.S
+      C.Y.R.E - C.H.A.N.N.E.L
 
       Streamlined registration with compile-pipeline:
       1. Validate ID and compile action
@@ -32,7 +32,7 @@ interface RegistrationResult {
   hasFastPath?: boolean
 }
 
-export const CyreActions = (action: IO): RegistrationResult => {
+export const CyreChannel = (action: IO): RegistrationResult => {
   const startTime = performance.now()
 
   try {
@@ -163,7 +163,7 @@ export const CyreActions = (action: IO): RegistrationResult => {
     }
 
     // 4. REPORT SUCCESS WITH METRICS
-    const actionMessage = existed ? 'Action updated' : 'Action registered'
+    const actionMessage = existed ? 'Channel updated' : 'Channel registered'
 
     // Build status message
     let statusMsg: string

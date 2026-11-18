@@ -1,6 +1,6 @@
 // example/cyre-hooks.ts
 
-import {useCyre, cyre} from '../src'
+import {useCyre, cyre} from '../src/compat/v4'
 
 // Simple database record types
 interface SensorReading {

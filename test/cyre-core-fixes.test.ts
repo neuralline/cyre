@@ -1,6 +1,6 @@
 // test/cyre-core-fixes.test.ts
 import {describe, it, expect, beforeEach, afterEach, vi} from 'vitest'
-import {cyre} from '../src/index'
+import {cyre} from '../src/compat/v4'
 import {TimeKeeper} from '../src/components/cyre-timekeeper'
 import {systemMonitor} from '../src/context/system-monitor'
 import {timeline, io} from '../src/context/state'

@@ -8,7 +8,7 @@ import {
   vi,
   beforeAll
 } from 'vitest'
-import {cyre} from '../src/index'
+import {cyre} from '../src/compat/v4'
 import type {CyreResponse, ActionPayload} from '../src/types/core'
 
 describe('Cyre Channel Operators and Talents', () => {

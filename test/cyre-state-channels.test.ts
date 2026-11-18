@@ -1,6 +1,6 @@
 // test/cyre-state-channels.test.ts
 import {describe, it, expect, beforeEach, afterEach, vi} from 'vitest'
-import {cyre, useCyre} from '../src/index'
+import {cyre, useCyre} from '../src/compat/v4'
 
 /*
 

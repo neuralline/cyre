@@ -1,7 +1,7 @@
 // demo/auth.ts
 // Terminal demo showing Cyre authentication system
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 /*
 

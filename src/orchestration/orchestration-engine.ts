@@ -4,6 +4,7 @@
 import {io, timeline} from '../context/state'
 import {sensor} from '../components/sensor'
 import {metricsState} from '../context/metrics-state'
+import {controlState} from '../context/control-state'
 import {orchestrationState} from '../context/orchestration-state'
 import {call as cyreCall} from '../app'
 import {subscribe, removeHandler} from '../components/cyre-on'
@@ -104,7 +105,7 @@ const keep = (config: OrchestrationConfig): {ok: boolean; message: string} => {
     // cyre.on() are - without this, cyre.lock() had no effect on
     // orchestration.keep() at all, silently defeating the "no more
     // registrations past this point" guarantee lock() is supposed to give.
-    const registerCheck = metricsState.canRegister()
+    const registerCheck = controlState.canRegisterAt('')
     if (!registerCheck.allowed) {
       return {ok: false, message: registerCheck.messages.join(', ')}
     }
@@ -1246,3 +1247,16 @@ export const orchestration = {
   /** @deprecated Use forget(id) instead */
   remove: (id: string) => forget(id)
 }
+
+// v5: core reaches orchestrations through the subsystem registry
+controlState.registerSubsystem({
+  name: 'orchestration',
+  owns: id => orchestration.get(id) !== undefined,
+  pause: id => {
+    if (id) orchestration.pause(id)
+  },
+  resume: id => {
+    if (id) orchestration.resume(id)
+  },
+  reset: () => orchestration.reset()
+})

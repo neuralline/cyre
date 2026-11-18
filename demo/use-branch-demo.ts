@@ -1,7 +1,7 @@
 // demo/use-branch-demo.ts
 // Complete useBranch testing demo with proper instance-first syntax
 
-import {cyre, useBranch} from '../src'
+import {cyre, useBranch} from '../src/compat/v4'
 
 /*
 

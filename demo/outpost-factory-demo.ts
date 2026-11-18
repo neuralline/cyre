@@ -55,7 +55,7 @@
 // forever the moment any handler was ever attached).
 //
 // Run: tsx demo/outpost-factory-demo.ts
-import {cyre, useCyre, useBranch, log, CyreHook, Branch} from '../src'
+import {cyre, useCyre, useBranch, log, CyreHook, Branch} from '../src/compat/v4'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 

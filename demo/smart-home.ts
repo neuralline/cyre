@@ -1,7 +1,7 @@
 // demo/smart-home.ts
 // File location: Fixed pure functional demo with corrected issues
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 /*
   FIXED PURE FUNCTIONAL CYRE DEMONSTRATION

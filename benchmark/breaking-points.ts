@@ -2,7 +2,7 @@
 // CYRE SYSTEM STRESS TESTS - Finding the Breaking Point
 // Challenge: Make Cyre throw errors or log critical system failures
 
-import cyre from '../src'
+import cyre from '../src/compat/v4'
 
 // ========================================
 // ATTACK VECTOR 1: Memory Exhaustion Attack

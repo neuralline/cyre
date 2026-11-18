@@ -1,7 +1,7 @@
 // examples/test-stream-fixed.ts
 // Test streams after the Cyre payload fix
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 console.log('🧪 Testing Streams After Cyre Fix')
 cyre.init()

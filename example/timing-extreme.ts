@@ -1,4 +1,4 @@
-import {cyre} from '../src/app'
+import {cyre} from '../src/compat/v4'
 
 interface ExtremeMetrics {
   burstCalls: number

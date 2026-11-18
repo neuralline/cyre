@@ -7,7 +7,7 @@
 // TimeKeeper interval/delay/repeat + pause/resume for sensor polling and
 // maintenance windows, useGroup for coordinating multiple zones, and the
 // system-level getMetrics()/lock() for a final health snapshot.
-import {cyre, useBranch, useGroup, log} from '../src'
+import {cyre, useBranch, useGroup, log} from '../src/compat/v4'
 import {schema} from '../src/schema/cyre-schema'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))

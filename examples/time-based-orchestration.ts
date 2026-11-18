@@ -1,7 +1,7 @@
 // examples/time-based-orchestration.ts
 // Time-based orchestration with intervals and scheduled tasks
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 // Setup monitoring channels
 cyre.action({id: 'system-health-check', payload: null})

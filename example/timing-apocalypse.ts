@@ -1,4 +1,4 @@
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 interface ApocalypseMetrics {
   burstCalls: number

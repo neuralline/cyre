@@ -1,9 +1,9 @@
 // demo/demo-hook.ts
 // cyre demo usage
 // Clean showcase demo for useCyre hook - demonstrates usage patterns
-//this is a local file demo use import {cyre, useBranch, useCyre} from 'cyre'
+//this is a local file demo use import {cyre, useBranch, useCyre} from 'cyre/compat'
 import {performance} from 'perf_hooks'
-import {cyre} from '../src/app'
+import {cyre} from '../src/compat/v4'
 import {useBranch} from '../src/hooks/use-branch'
 import {useCyre} from '../src/hooks/use-cyre'
 

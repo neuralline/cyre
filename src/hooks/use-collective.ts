@@ -4,7 +4,8 @@
  * Enables multi-participant coordination and shared decision making
  */
 
-import {cyre, sensor} from '../'
+import {core as cyre} from '../app'
+import {sensor} from '../components/sensor'
 
 /**
  * Configuration options for creating a collective intelligence system.

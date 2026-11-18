@@ -1,6 +1,6 @@
 // real-system-monitor.ts
 
-import {cyre, log} from '../src/app'
+import {cyre, log} from '../src/compat/v4'
 import * as os from 'os' // Built-in Node.js module for system information
 
 /**

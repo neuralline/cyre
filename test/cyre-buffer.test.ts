@@ -1,6 +1,6 @@
 // test/protections/cyre-buffer.test.ts
 import {describe, it, expect, beforeEach, afterEach, vi} from 'vitest'
-import {cyre} from '../src/index'
+import {cyre} from '../src/compat/v4'
 
 describe('Cyre Buffer Protection', () => {
   beforeEach(async () => {

@@ -1,7 +1,7 @@
 // tests/performance/large-payload-tests.ts
 // Test Cyre with realistic large JSON payloads
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import type {ActionPayload} from '../src/types/core'
 
 // ops/s = operations per second (how many cyre.call() can complete per second)

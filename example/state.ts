@@ -1,6 +1,6 @@
 // Usage examples for persistent state in Cyre
 
-import {cyre} from '../src/'
+import {cyre} from '../src/compat/v4'
 
 /*
 

@@ -4,7 +4,7 @@
 // payload, and that the CyreInstance type now matches that at compile time
 // (get: (id: string) => ChannelPayload | undefined, per app.ts). Run with
 // e.g. `npx tsx demo/cyre-get-demo.ts` or `bun demo/cyre-get-demo.ts`.
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 
 console.log('\n' + '='.repeat(78))
 console.log(

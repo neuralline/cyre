@@ -1,7 +1,7 @@
 // test/payload-update.test.ts
 
 import {describe, it, expect, vi, beforeEach, afterEach} from 'vitest'
-import {cyre} from '../src/app'
+import {cyre} from '../src/compat/v4'
 
 /**
  * This test demonstrates key behaviors in CYRE:

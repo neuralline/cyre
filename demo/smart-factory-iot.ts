@@ -2,7 +2,7 @@
 // Smart Factory IoT System using Cyre hooks family
 // Demonstrates: IoT integration, industrial automation, real-time monitoring, predictive maintenance
 
-import {cyre, useBranch, useGroup} from '../src'
+import {cyre, useBranch, useGroup} from '../src/compat/v4'
 
 /**
  * 🏭 SMART FACTORY IOT SYSTEM

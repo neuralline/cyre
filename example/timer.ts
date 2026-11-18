@@ -1,7 +1,7 @@
 // Quick debug runner to test TimeKeeper behavior
 // This helps us understand what's happening without running the full test suite
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 const runDebugTest = async () => {
   console.log('=== TimeKeeper Debug Test ===')

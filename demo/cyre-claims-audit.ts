@@ -5,7 +5,7 @@
 // claude/cyre-codebase-analysis.md), exercises it live, and records
 // CONFIRMED / BROKEN / PARTIAL based on what actually happens.
 
-import {cyre} from 'cyre'
+import {cyre} from 'cyre/compat'
 
 /**
  * 🔬 CYRE CLAIMS AUDIT

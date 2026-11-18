@@ -41,7 +41,7 @@
 // with this pattern, and section 3 below deliberately got it wrong on the
 // first pass (read state.payload instead of state.res?.payload) so this
 // comment could point at the real failure instead of a hypothetical one.
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 

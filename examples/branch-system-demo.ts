@@ -7,7 +7,7 @@ import type {IO} from '../src/types/core'
 import {sensor} from '../src/components/sensor'
 import {executeTalent} from '../src/schema/talent-definitions'
 import {dataDefinitions} from '../src/schema/data-definitions'
-import {orchestration} from '../src'
+import {orchestration} from '../src/compat/v4'
 import {fusion, patterns} from '../src/schema/fusion-pattern-talents'
 
 /*

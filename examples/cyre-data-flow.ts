@@ -1,7 +1,7 @@
 // examples/cyre-data-flow.ts
 // Test to verify Cyre returns actual data, not just confirmations
 
-import {cyre} from '../src/app'
+import {cyre} from '../src/compat/v4'
 
 /*
     Test Cases:

@@ -48,7 +48,9 @@ export async function processCall(
           ok: false,
           payload: pipelineResult.data,
           message: pipelineResult.error || 'Pipeline execution failed',
-          status: pipelineResult.skipped ? 'skipped' : 'failed'
+          status: pipelineResult.skipped ? 'skipped' : 'failed',
+          // marks a pipe/talent rejection: retry must not re-run it
+          metadata: {validationPassed: false}
         }
       }
 

@@ -1,7 +1,7 @@
 // demo/cyre-hook.ts
 // A simple task manager demonstrating Cyre 4.0 hooks in Node.js
 
-import {cyre, useCyre} from '../src'
+import {cyre, useCyre} from '../src/compat/v4'
 
 // Define task types
 interface Task {

@@ -1,6 +1,6 @@
 // example/cyre-accurate-performance-test.ts
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import {metricsReport} from '../src/components/sensor'
 
 /* 

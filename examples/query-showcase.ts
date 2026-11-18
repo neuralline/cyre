@@ -2,7 +2,7 @@
 // Advanced Query System Showcase for Node.js with TypeScript
 // Run with: npx ts-node query-showcase.ts or npm run showcase
 
-import {cyre} from '../src' // Adjust path to your Cyre source
+import {cyre} from '../src/compat/v4' // Adjust path to your Cyre source
 import type {
   QueryFilter,
   PayloadQuery,

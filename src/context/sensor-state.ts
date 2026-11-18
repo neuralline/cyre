@@ -31,7 +31,17 @@ export type SensorListener = (event: SensorLogEvent) => void
 const listeners = createStore<SensorListener>()
 let nextId = 0
 
+// Console threshold, as state: default 3 (LogLevel.ERROR). Lived as a
+// module-level `let` in components/sensor.ts before v5.
+const consoleThreshold = {level: 3 as LogLevel}
+
 export const sensorState = {
+  /** minimum level printed to the console (subscribers get everything) */
+  getLevel: (): LogLevel => consoleThreshold.level,
+  setLevel: (level: LogLevel): void => {
+    consoleThreshold.level = level
+  },
+
   /**
    * Register a listener. Returns an unsubscribe function - same shape as
    * every other subscribe-style API in cyre (cyre.on()'s own

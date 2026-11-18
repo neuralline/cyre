@@ -1,7 +1,7 @@
 // simple-node-showcase.ts
 // Working Node.js demonstration of Cyre's core capabilities
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 // ============================================================================
 // PART 1: Basic Event System with Protection

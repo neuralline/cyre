@@ -41,7 +41,7 @@
 // src/context/metrics-state.ts's mergeConfig()); and dependency values are
 // read with Promise.all() instead of sequential awaits, resolving sibling
 // channels concurrently rather than one at a time.
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 // Verification-only import, same pattern as claude/calendar-scheduling-
 // demo.ts and demo/cyre-init-userconfig-demo.ts - reaches past the public
 // API purely to explain a failure, not to drive the benchmark itself.

@@ -20,7 +20,7 @@
 // Reject-vs-pass-through is checked directly off cyre.call()'s own
 // result.ok and the handler's own execution counter - not inferred from
 // timing.
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 const CALLS = 1000
 

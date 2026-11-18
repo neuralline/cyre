@@ -41,13 +41,12 @@ export interface SensorEvent {
 // server, so by default only ERROR/CRITICAL are noisy enough to print -
 // DEBUG/INFO/WARN/SUCCESS/SYS still exist for callers/tests that want them,
 // they're just filtered here unless someone raises the threshold.
-let minLogLevel: LogLevel = LogLevel.ERROR
-
+// The threshold itself lives in context/sensor-state.ts.
 export const setLogLevel = (level: LogLevel): void => {
-  minLogLevel = level
+  sensorState.setLevel(level)
 }
 
-export const getLogLevel = (): LogLevel => minLogLevel
+export const getLogLevel = (): LogLevel => sensorState.getLevel()
 
 // Event types for categorization
 export type MetricEvent =
@@ -198,7 +197,7 @@ export const sensor = {
     // subscriber fan-out are deliberately independent.
     sensorState.emit({...event, logLevel: level})
 
-    const shouldLog = event.log !== false && level >= minLogLevel
+    const shouldLog = event.log !== false && level >= sensorState.getLevel()
 
     if (shouldLog) {
       const context = {

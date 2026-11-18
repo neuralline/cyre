@@ -8,7 +8,7 @@ import {
   vi,
   beforeAll
 } from 'vitest'
-import {cyre, useBranch, useCollective, useCyre, useGroup} from '../src/index'
+import {cyre, useBranch, useCollective, useCyre, useGroup} from '../src/compat/v4'
 import type {CyreResponse, ActionPayload} from '../src/types/core'
 
 describe('Cyre Advanced Features', () => {
@@ -47,7 +47,7 @@ describe('Cyre Advanced Features', () => {
       })
 
       expect(result.ok).toBe(true)
-      expect(result.message).toContain('Action')
+      expect(result.message).toContain('registered')
     })
 
     it('should reach branch channels from main cyre via their full path', async () => {
@@ -94,8 +94,8 @@ describe('Cyre Advanced Features', () => {
 
       const destroyed = branch.destroy()
       expect(destroyed).toBe(true)
-      // Branch isActive() returns true for immediate response (async cleanup continues)
-      expect(branch.isActive()).toBe(true)
+      // v5: destroy() is synchronous - the branch is gone when it returns
+      expect(branch.isActive()).toBe(false)
     })
 
     it('should provide branch statistics', () => {

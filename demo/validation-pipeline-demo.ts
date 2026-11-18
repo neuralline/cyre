@@ -5,7 +5,7 @@
 // order the fields appear on the object) and executePipeline runs them
 // before the payload ever reaches a .on handler. A talent that fails BLOCKS
 // the call - the handler simply never runs, no try/catch needed downstream.
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 import {schema} from '../src/schema/cyre-schema'
 
 await cyre.init()

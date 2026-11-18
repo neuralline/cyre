@@ -12,7 +12,7 @@
 // round trip, not just called standalone - the point is confirming schema
 // composition actually works the way cyre.action consumes it, not just that
 // the builder functions type-check.
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 import {schema} from '../src/schema/cyre-schema'
 
 await cyre.init()

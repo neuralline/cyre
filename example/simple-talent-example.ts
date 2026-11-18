@@ -1,7 +1,7 @@
 // example/simple-talent-example.ts
 // Example showing the simplified approach with fast existing structure
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import {talents} from '../src/schema/talent-definitions'
 
 /*

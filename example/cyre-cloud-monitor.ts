@@ -2,7 +2,7 @@
 
 //example cyre usage
 
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 import {AlertConfig} from '../src/types/orchestration'
 
 // Initialize monitoring system

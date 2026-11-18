@@ -18,7 +18,7 @@
 // that follow. leave()/kickParticipant() call cyre.forget(), which isn't
 // gated by lock() at all, so those are safe to run after lock() same as
 // anywhere else in the project's demos.
-import {cyre, useCollective, log} from '../src'
+import {cyre, useCollective, log} from '../src/compat/v4'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 

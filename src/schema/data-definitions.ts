@@ -663,10 +663,10 @@ export const dataDefinitions: Record<string, (value: any) => DataDefResult> = {
   priority: (value: any): DataDefResult => ({ok: true, data: value}),
   intraLink: (value: any): DataDefResult => {
     if (value === undefined) return {ok: true, data: undefined}
-    if (!isBoolean(value)) {
+    if (!isBoolean(value) && value !== 'explicit') {
       return {
         ok: false,
-        error: `intraLink must be true or false, but received ${describeValue(
+        error: `intraLink must be true, false or 'explicit', but received ${describeValue(
           value
         )}`,
         suggestions: [
@@ -677,6 +677,77 @@ export const dataDefinitions: Record<string, (value: any) => DataDefResult> = {
     }
     return {ok: true, data: value}
   },
+  // v5 fields
+  pipe: (value: any): DataDefResult => {
+    if (value === undefined) return {ok: true, data: undefined}
+    if (!Array.isArray(value)) {
+      return {
+        ok: false,
+        error: `pipe must be an array of operators, but received ${describeValue(value)}`,
+        suggestions: ['pipe: [schema(s), when(fn), distinct(), map(fn)]']
+      }
+    }
+    const bad = value.findIndex(op => !isFunction(op))
+    if (bad >= 0) {
+      return {
+        ok: false,
+        error: `pipe[${bad}] must be an operator function, but received ${describeValue(value[bad])}`,
+        suggestions: ['Import operators from cyre: schema, required, when, select, map, distinct, tap']
+      }
+    }
+    return {ok: true, data: value}
+  },
+  retry: (value: any): DataDefResult => {
+    if (value === undefined) return {ok: true, data: undefined}
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      !isNumber(value.attempts) ||
+      value.attempts < 1 ||
+      (value.backoff !== undefined && !isNumber(value.backoff) && !isFunction(value.backoff))
+    ) {
+      return {
+        ok: false,
+        error: `retry must be {attempts: number >= 1, backoff?: ms | (attempt) => ms}, but received ${describeValue(value)}`
+      }
+    }
+    return {ok: true, data: value}
+  },
+  concurrency: (value: any): DataDefResult => {
+    if (value === undefined) return {ok: true, data: undefined}
+    const config = isNumber(value) ? {limit: value, queue: 0} : value
+    if (
+      !config ||
+      typeof config !== 'object' ||
+      !isNumber(config.limit) ||
+      config.limit < 1 ||
+      (config.queue !== undefined && (!isNumber(config.queue) || config.queue < 0))
+    ) {
+      return {
+        ok: false,
+        error: `concurrency must be a number >= 1 or {limit, queue?}, but received ${describeValue(value)}`
+      }
+    }
+    return {ok: true, data: {limit: config.limit, queue: config.queue ?? 0}}
+  },
+  timeout: (value: any): DataDefResult => {
+    if (value === undefined) return {ok: true, data: undefined}
+    if (!isNumber(value) || value < 0) {
+      return {ok: false, error: `timeout must be a number of ms >= 0, but received ${describeValue(value)}`}
+    }
+    return {ok: true, data: value}
+  },
+  load: (value: any): DataDefResult => {
+    if (value === undefined) return {ok: true, data: undefined}
+    if (!isFunction(value)) {
+      return {
+        ok: false,
+        error: `load must be a function that registers the channel's handlers (e.g. () => import('./panel').then(m => m.create())), but received ${describeValue(value)}`
+      }
+    }
+    return {ok: true, data: value}
+  },
+  _hasExtras: (value: any): DataDefResult => ({ok: true, data: value}),
   _hasFastPath: (value: any): DataDefResult => ({ok: true, data: value}),
   _keepPayload: (value: any): DataDefResult => ({ok: true, data: value}),
   _history: (value: any): DataDefResult => ({ok: true, data: value}),

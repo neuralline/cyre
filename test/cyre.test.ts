@@ -8,7 +8,7 @@ import {
   vi,
   beforeAll
 } from 'vitest'
-import {cyre} from '../src/index'
+import {cyre} from '../src/compat/v4'
 import type {CyreResponse, ActionPayload} from '../src/types/core'
 
 describe('Cyre Core Functionality', () => {
@@ -56,7 +56,7 @@ describe('Cyre Core Functionality', () => {
       })
 
       expect(result.ok).toBe(true)
-      expect(result.message).toContain('Action')
+      expect(result.message).toContain('registered')
     })
 
     it('should register multiple actions', () => {

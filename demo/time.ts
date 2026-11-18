@@ -1,6 +1,6 @@
 // demo/time.ts
 
-import {log} from '../src'
+import {log} from '../src/compat/v4'
 import TimeKeeper from '../src/components/cyre-timekeeper'
 
 // 1. Simple delays in async functions

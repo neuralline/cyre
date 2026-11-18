@@ -1,7 +1,7 @@
 // demo/secure-path-demo.ts
 // Demonstration of secure path system design
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 /*
 

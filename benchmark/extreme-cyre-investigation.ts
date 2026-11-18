@@ -1,7 +1,7 @@
 // benchmark/extreme-cyre-investigation.ts
 // Push Cyre to its absolute limits and investigate performance mysteries
 
-import {cyre, schema, useBranch} from '../src'
+import {cyre, schema, useBranch} from '../src/compat/v4'
 
 const colors = {
   red: '\x1b[31m',

@@ -1,7 +1,7 @@
 // example/enhanced-timing-test.ts
 // Enhanced test to better analyze CYRE timing issues
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import {metricsReport} from '../src/components/sensor'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))

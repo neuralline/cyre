@@ -1,7 +1,7 @@
 // example/debounce-mixed-intervals-analysis.ts
 // Analysis and fix for the Mixed Intervals test failure
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 /*
 

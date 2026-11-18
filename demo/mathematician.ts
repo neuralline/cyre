@@ -7,7 +7,7 @@
  * Tests Cyre's ability to create, process, and destroy channels like mathematical equations
  */
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 interface MathematicianResult {
   testName: string

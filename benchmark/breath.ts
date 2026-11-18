@@ -1,6 +1,6 @@
 // benchmark/breath.ts
 
-import cyre from '../src'
+import cyre from '../src/compat/v4'
 
 // ADVANCED CYRE CORE SYSTEM ATTACK TESTS
 // Going beyond the existing stress tests to find new breaking points

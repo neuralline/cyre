@@ -2,8 +2,17 @@
 // Updated useCyre hook with perfect branch integration, fixed implementation, and generic payload/response typing
 
 import type {IO, ActionPayload, CyreResponse, EventHandler} from '../types/core'
-import type {Branch} from '../types/hooks'
-import {cyre, CyreInstance} from '../app'
+import {core as cyre} from '../app'
+
+/**
+ * Any node useCyre can attach to: the v5 root `cyre`, a branch, or a v4
+ * compat instance. v5 nodes register with channel(), v4 ones with action().
+ */
+export interface HookInstance {
+  path: () => string
+  channel?: (config: any) => {ok: boolean; message: string}
+  action?: (config: any) => {ok: boolean; message: string}
+}
 import {io} from '../context/state'
 import {sensor} from '../components/sensor'
 
@@ -89,7 +98,7 @@ export interface CyreHook<TPayload = ActionPayload, TResponse = TPayload> {
  * // res.payload: {name: string; email: string}
  */
 export const useCyre = <TPayload = ActionPayload, TResponse = TPayload>(
-  instance: CyreInstance | Branch,
+  instance: HookInstance,
   config?: UseCyreConfig
 ): CyreHook<TPayload, TResponse> => {
   // VALIDATION: Required instance check
@@ -106,10 +115,10 @@ export const useCyre = <TPayload = ActionPayload, TResponse = TPayload>(
   // VALIDATION: Instance must have required methods
   if (
     typeof instance.path !== 'function' ||
-    typeof instance.action !== 'function'
+    (typeof instance.channel !== 'function' && typeof instance.action !== 'function')
   ) {
     sensor.error(
-      'Invalid instance - missing required methods (path, action)',
+      'Invalid instance - missing required methods (path, channel)',
       'use-cyre',
       'validation',
       'error'
@@ -122,20 +131,22 @@ export const useCyre = <TPayload = ActionPayload, TResponse = TPayload>(
   const localId = config?.id || `hook-${crypto.randomUUID().slice(0, 8)}`
   const channelId = path ? `${path}/${localId}` : localId
 
-  // Determine if we're working with a branch
-  const isBranch =
-    instance && typeof (instance as Branch).path === 'function' && path !== ''
+  const isBranch = path !== ''
+  const isV5 = typeof instance.channel === 'function'
 
   // Create channel configuration using core cyre pattern
   // CRITICAL FIX: Pass localId as the action.id, not the full channelId
   // The instance.action() method will handle the path prefixing internally
-  const channelConfig: IO = {
-    ...config,
-    id: localId, // ✅ Use localId - instance.action() will handle path prefixing
-    localId, // Store original local ID
-    payload: config?.payload || undefined,
-    path
-  }
+  const channelConfig: IO = isV5
+    ? // v5 node: it adds path/localId itself and rejects a manual path
+      {...config, id: localId, payload: config?.payload || undefined}
+    : {
+        ...config,
+        id: localId, // instance.action() handles path prefixing
+        localId, // Store original local ID
+        payload: config?.payload || undefined,
+        path
+      }
 
   // Track creation and subscription state
   let isCreated = false
@@ -152,13 +163,9 @@ export const useCyre = <TPayload = ActionPayload, TResponse = TPayload>(
     try {
       let result: {ok: boolean; message: string}
 
-      if (isBranch) {
-        // Use branch.action() for branch instances
-        result = (instance as Branch).action(channelConfig)
-      } else {
-        // Use cyre.action() for main cyre instances
-        result = (instance as CyreInstance).action(channelConfig)
-      }
+      result = isV5
+        ? instance.channel!(channelConfig)
+        : instance.action!(channelConfig)
 
       if (result.ok) {
         isCreated = true

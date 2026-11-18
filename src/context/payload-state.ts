@@ -369,7 +369,7 @@ export const payloadState = {
 // against - pass a new object, or give detectChanges a comparator.
 const MAX_COMPARE_DEPTH = 8
 
-const fastEquals = (a: any, b: any, depth = 0): boolean => {
+export const fastEquals = (a: any, b: any, depth = 0): boolean => {
   if (a === b) return true
   if (a === null || b === null || a === undefined || b === undefined) {
     return false

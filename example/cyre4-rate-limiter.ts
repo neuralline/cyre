@@ -1,6 +1,6 @@
 // src/examples/cyre4-api-gateway.ts
 
-import {useCyre} from '../src'
+import {useCyre} from '../src/compat/v4'
 
 // Define request types
 interface ApiRequest {

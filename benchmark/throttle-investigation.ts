@@ -11,7 +11,7 @@
  * 4. Check different throttle configurations
  */
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 class ThrottleInvestigation {
   /**

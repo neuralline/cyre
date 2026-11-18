@@ -1,7 +1,7 @@
 // demo/text-split-verification.ts
 // Comprehensive test to verify text.split fix handles all edge cases
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 async function verifyTextSplitFix() {
   console.log('🧪 Comprehensive Text Split Fix Verification')

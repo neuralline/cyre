@@ -205,8 +205,6 @@ const stopQuartz = (): void => {
   q.isRunning = false
   clearQuartzHandle()
 
-  q.executionGroups.clear()
-  q.precisionGroups.clear()
   q.dispatching.clear()
 
   sensor.info('quartz', 'Quartz engine stopped')
@@ -476,7 +474,6 @@ const executeTimer = async (
 
     if (!shouldContinue(updatedTimer)) {
       // Timer completed
-      removeFromGroups(updatedTimer)
       getTimeline().forget(updatedTimer.id)
     } else if (updatedTimer.status === 'active') {
       // Paused during its own callback: resume() reschedules it later
@@ -511,7 +508,6 @@ const executeTimer = async (
 
     // Continue with repeat logic even on error
     if (!shouldContinue(updatedTimer)) {
-      removeFromGroups(updatedTimer)
       getTimeline().forget(updatedTimer.id)
     } else if (updatedTimer.status === 'active') {
       scheduleNext(updatedTimer, currentTime, 0)
@@ -557,7 +553,6 @@ const scheduleNext = (
       // No future occurrence (a one-off calendar date already fired, or
       // a cron search exhausted its lookahead window) - stop exactly
       // like a timer whose repeat count hit zero would.
-      removeFromGroups(timer)
       getTimeline().forget(timer.id)
       return
     }
@@ -568,7 +563,6 @@ const scheduleNext = (
       isInRecuperation: nextExecutionTime - currentTime > quartzMaxPoll()
     })
 
-    addToGroups(updatedTimer)
     getTimeline().add(updatedTimer)
     return
   }
@@ -611,7 +605,6 @@ const scheduleNext = (
   })
 
   // Update groups
-  addToGroups(updatedTimer)
 
   // Save to timeline
   getTimeline().add(updatedTimer)
@@ -619,40 +612,18 @@ const scheduleNext = (
   // sensor.debug(updatedTimer.id, 'Next execution scheduled')
 }
 
-const addToGroups = (timer: Timer): void => {
-  // Clear any stale membership first (e.g. tier changed after a stress
-  // reschedule) so a timer never lingers in the wrong bucket
-  removeFromGroups(timer)
-
-  // Add to interval group
-  const groupKey = Math.round(timer.duration / 10) * 10
-  if (!q.executionGroups.has(groupKey)) {
-    q.executionGroups.set(groupKey, new Set())
+/** Timers grouped by duration (10ms buckets) - for status() only */
+const groupStats = (timers: Timer[]) => {
+  const groups: Record<number, string[]> = {}
+  for (const timer of timers) {
+    const key = Math.round(timer.duration / 10) * 10
+    ;(groups[key] || (groups[key] = [])).push(timer.id)
   }
-  q.executionGroups.get(groupKey)!.add(timer.id)
-
-  // Add to precision group
-  const tier = getPrecisionTier(timer.duration)
-  if (!q.precisionGroups.has(tier)) {
-    q.precisionGroups.set(tier, new Set())
-  }
-  q.precisionGroups.get(tier)!.add(timer.id)
-}
-
-const removeFromGroups = (timer: Timer): void => {
-  // Remove from interval groups - and drop a group once it is empty, so a
-  // long-running server with many distinct durations doesn't accumulate
-  // empty Sets forever
-  for (const [key, group] of q.executionGroups) {
-    if (group.delete(timer.id) && group.size === 0) {
-      q.executionGroups.delete(key)
-    }
-  }
-
-  // Remove from precision groups
-  for (const [, group] of q.precisionGroups) {
-    group.delete(timer.id)
-  }
+  return Object.entries(groups).map(([interval, ids]) => ({
+    interval: Number(interval),
+    timerCount: ids.length,
+    timerIds: ids
+  }))
 }
 
 // System-owned timers (the breathing loop) - a global pause() leaves these
@@ -745,7 +716,6 @@ export const TimeKeeper = {
       // Remove existing timer with same ID
       const existing = timeline.get(id)
       if (existing) {
-        removeFromGroups(existing)
         timeline.forget(id)
       }
 
@@ -763,7 +733,6 @@ export const TimeKeeper = {
       timeline.add(timer)
 
       // Add to execution groups
-      addToGroups(timer)
 
       // Start quartz if not running, otherwise make sure this timer isn't
       // stuck behind a sleep that was scheduled before it existed
@@ -814,7 +783,6 @@ export const TimeKeeper = {
     const timer = timeline.get(id)
 
     if (timer) {
-      removeFromGroups(timer)
       timeline.forget(id)
     }
   },
@@ -830,7 +798,6 @@ export const TimeKeeper = {
           isActive: false
         })
         timeline.add(updated)
-        removeFromGroups(updated)
         sensor.debug(id, 'Timer paused')
       }
     } else {
@@ -842,7 +809,6 @@ export const TimeKeeper = {
           isActive: false
         })
         timeline.add(updated)
-        removeFromGroups(updated)
       })
       sensor.debug('system', 'All timers paused')
     }
@@ -952,24 +918,18 @@ export const TimeKeeper = {
       inRecuperation: timers.some(t => t.isInRecuperation),
       hibernating: systemState.hibernating,
       quartzRunning: q.isRunning,
-      executionGroups: q.executionGroups.size,
       formations: timers,
       environment: TimerEnvironment,
       quartzMetrics: q.metrics,
 
-      // Group statistics
-      groupStats: Array.from(q.executionGroups.entries()).map(
-        ([interval, ids]) => ({
-          interval,
-          timerCount: ids.size,
-          timerIds: Array.from(ids)
-        })
-      ),
+      // Group statistics - computed on demand from the active timers;
+      // the engine no longer maintains group indexes on every keep/forget
+      groupStats: groupStats(activeTimers),
 
       // Precision tier breakdown
       precisionTiers: {
-        high: q.precisionGroups.get('high')?.size || 0,
-        standard: q.precisionGroups.get('standard')?.size || 0
+        high: activeTimers.filter(t => getPrecisionTier(t.duration) === 'high').length,
+        standard: activeTimers.filter(t => getPrecisionTier(t.duration) === 'standard').length
       }
     }
   }

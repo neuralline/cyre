@@ -2,7 +2,7 @@
 // Comprehensive examples of the Cyre group system
 
 // Note: Adjust import path based on your project structure
-import {cyre, schema} from 'cyre' // or from '../src/index' if running from examples folder
+import {cyre, schema} from 'cyre/compat' // or from '../src/compat/v4' if running from examples folder
 
 /*
 

@@ -1,7 +1,7 @@
 // comprehensive-showcase.ts
 // Complete demonstration of all Cyre features working together
 
-import {cyre, useCyre, cyreCompose, createStream} from '../src'
+import {cyre, useCyre, cyreCompose, createStream} from '../src/compat/v4'
 import {
   machine,
   createAndStartStateMachine,

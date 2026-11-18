@@ -6,7 +6,7 @@
  */
 
 import {useCollective} from '../src/hooks/use-collective'
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 
 // Initialize Cyre
 cyre.init()

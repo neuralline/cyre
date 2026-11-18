@@ -4,9 +4,46 @@ import type {IO, ChannelOperator} from '../types/core'
 import {dataDefinitions} from './data-definitions'
 import {
   talentOperators,
+  STOP,
+  isStop,
   type TalentFunction,
   type TalentResult
 } from './talent-definitions' // Import the Map and type
+
+const V4_TALENT_FIELDS = [
+  'schema',
+  'required',
+  'condition',
+  'selector',
+  'transform',
+  'detectChanges'
+] as const
+
+/**
+ * Wrap one pipe operator as a TalentFunction. Done once per channel at
+ * registration; the call path only runs the returned closure.
+ */
+const compileOperator = (op: any, index: number): TalentFunction => {
+  // built-in operators carry their own compiled form
+  if (typeof op.talent === 'function') return op.talent
+  const label = op.opName ? `${op.opName} (pipe[${index}])` : `pipe[${index}]`
+  return (action, payload): TalentResult => {
+    try {
+      const next = op(payload, action)
+      if (isStop(next)) {
+        return next[STOP] === 'skip'
+          ? {ok: false, error: next.reason, blocking: true, skipped: true}
+          : {ok: false, error: next.reason}
+      }
+      return {ok: true, data: next}
+    } catch (error) {
+      return {
+        ok: false,
+        error: `${label} threw: ${error instanceof Error ? error.message : String(error)}`
+      }
+    }
+  }
+}
 
 export const compileAction = (
   action: Partial<IO>
@@ -102,7 +139,18 @@ export const compileAction = (
   // RUST-STYLE OPTIMIZATION: Pre-compile function references into _pipeline
   let compiledPipeline: TalentFunction[] | undefined
 
-  if (processingPipeline.length > 0) {
+  // v5 pipe: an explicit, ordered operator list. It replaces the talent
+  // fields - mixing the two would make the order ambiguous again.
+  if (Array.isArray(compiledAction.pipe) && compiledAction.pipe.length > 0) {
+    const mixed = V4_TALENT_FIELDS.filter(field => (action as any)[field] !== undefined)
+    if (mixed.length > 0) {
+      errors.push(
+        `pipe cannot be combined with ${mixed.join(', ')} - move them into pipe (schema(s), required(), when(fn), select(fn), map(fn), distinct())`
+      )
+    }
+    compiledPipeline = compiledAction.pipe.map(compileOperator)
+    hasProcessing = true
+  } else if (processingPipeline.length > 0) {
     // Pre-compile function references for maximum hot path performance
     compiledPipeline = processingPipeline.map(talentName => {
       const talentFn = talentOperators.get(talentName)
@@ -114,7 +162,14 @@ export const compileAction = (
     })
   }
 
-  const hasFastPath = !hasProtections && !hasProcessing && !hasScheduling
+  // v5 extras: retry/concurrency wrap the execution, so they leave the
+  // fast path. timeout is the v5 name of dispatchTimeout.
+  const hasExtras = Boolean(compiledAction.retry || compiledAction.concurrency)
+  if (compiledAction.timeout !== undefined && compiledAction.dispatchTimeout === undefined) {
+    compiledAction.dispatchTimeout = compiledAction.timeout
+  }
+
+  const hasFastPath = !hasProtections && !hasProcessing && !hasScheduling && !hasExtras
 
   // keepPayload/history resolved once here, not read as action.keepPayload
   // on every dispatch - default true (unset or anything but literal
@@ -135,6 +190,7 @@ export const compileAction = (
     _keepPayload: keepPayload,
     _history: historyLimit,
     _isState: compiledAction.state === true,
+    _hasExtras: hasExtras,
     _pipeline: compiledPipeline // Now contains function references, not strings
   })
 

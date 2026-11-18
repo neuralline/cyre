@@ -1,4 +1,4 @@
-import cyre from '../src'
+import cyre from '../src/compat/v4'
 
 cyre.on('action1', payload => {
   console.log(payload.frute)

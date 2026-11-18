@@ -1,7 +1,7 @@
 // test/async-sync-call.test.ts
 
 import {describe, it, expect, vi, beforeEach, afterEach} from 'vitest'
-import {cyre} from '../src/'
+import {cyre} from '../src/compat/v4'
 
 cyre.init()
 /*

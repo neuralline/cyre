@@ -1,7 +1,7 @@
 // demo/conflict-behavior-test.ts
 // Test current Cyre conflict behavior to understand when conflicts actually occur
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 /*
     

@@ -15,7 +15,7 @@
 // directly through the root cyre instance and checking which handler fires,
 // and verifies teardown by attempting a real call and checking ok/message -
 // the same signal any real caller would see.
-import {cyre, useBranch, log} from '../src'
+import {cyre, useBranch, log} from '../src/compat/v4'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 

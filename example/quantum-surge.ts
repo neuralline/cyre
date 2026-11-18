@@ -1,6 +1,6 @@
 // example/quantum-surge.ts
 
-import {cyre, log} from '../src/'
+import {cyre, log} from '../src/compat/v4'
 import type {CyreResponse} from '../src/types/core'
 
 /*

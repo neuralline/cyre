@@ -4,7 +4,7 @@
  * Tests both state management AND response data patterns
  */
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 interface ChannelStateResult {
   testName: string

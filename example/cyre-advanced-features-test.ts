@@ -1,7 +1,7 @@
 // example/cyre-advanced-features-test.ts
 // Comprehensive test of CYRE's unique features: debounce, repeat, intralink, delay
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import {metricsReport} from '../src/components/sensor'
 
 /*

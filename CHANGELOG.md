@@ -1,5 +1,79 @@
 # Changelog
 
+## 5.0.0 (unreleased)
+
+Breaking release. See `MIGRATION.md`; the v4 API remains available as `cyre/compat`. Design: `docs/v5-rfc.md`.
+
+### Breaking
+
+- **Owned instance.** `const {cyre, control} = Cyre.init(settings)` creates the instance. Only the first `Cyre.init()`
+  receives `control`; later calls get `{ok: false, control: undefined}` and their settings are ignored. `Cyre.init()` is
+  synchronous.
+- **Two handles.** The public `cyre` (and every branch) registers, subscribes, calls and locks itself. `control` alone
+  unlocks, clears, resets, shuts down, pauses everything and changes settings. Both handles are frozen.
+- **`cyre.action()` → `cyre.channel()`.** `components/cyre-actions.ts` is now `components/cyre-channel.ts`.
+- **Talents → `pipe`.** `schema`, `required`, `condition`, `selector`, `transform` and `detectChanges` are replaced by an
+  ordered `pipe: [schema(s), required(), when(fn), select(fn), map(fn), distinct(), tap(fn)]`. `cyre.channel()` rejects
+  the old fields and names the replacement in its error.
+- **Locks per node.** `cyre.lock()` freezes root only; each branch locks itself (`branch.lock({deep?, strict?})`);
+  `control.lock()` freezes everything. Only `control` unlocks. A lock freezes channels, `forget()` and new branches;
+  `on()` stays open (late outposts) unless the lock is strict. `control.lock()` is strict.
+- **`link()` is the only chain signal** on v5 channels; a returned `{id, payload}` is plain data (`intraLink: true`
+  restores the v4 behavior per channel).
+- **`control.clear()`** resets payloads to defaults; **`control.reset()`** removes every channel; **`control.shutdown()`**
+  no longer ends the process unless called with `{exit: true}`.
+- **Subpath entries.** `cyre/schedule`, `cyre/orchestration`, `cyre/metrics`, `cyre/schema`, `cyre/cloud`, `cyre/compat`.
+  The core entry no longer contains them: the minified core bundle is 97.5 KB, down from 135 KB.
+- Removed from the public object: `status()`, root `path()` (branches keep `path()`), `getPrevious`/`hasChanged`
+  (`cyre.get(id).prevReq`, `distinct()`), `getHistory` (`cyre.history(id)`), `dispatchTimeout` (`timeout`),
+  `errorStrategy: 'retry'` (`retry`). `useCollective` and `useGroup` live in `cyre/compat` only.
+
+### Added
+
+- **Held work.** `channel({id, load})`: the first call that finds no handler runs `load()` (e.g. import and create a panel)
+  and is then dispatched to it. `branch(id, {load, lockAfterLoad?})`: the first call to an unregistered id under the
+  branch loads it, locks it (soft) and takes the call; `branch.load()` prefetches. Loaders run once; a failure is
+  retried on the next call.
+- `node.pause(id)` / `node.resume(id)` for a node's own timers; `node.has(id)` - is a channel registered.
+- `control.clear(id?, {keepWindows: true})` resets payloads but lets open debounce/buffer windows settle (v4
+  `resetPayload` behavior).
+- A v5 channel whose handler returns a v4-style `{id, payload}` aimed at a real channel logs a one-time warning
+  pointing at `link()`.
+- Per-call options: `cyre.call(id, payload, {signal, timeout})`.
+- Channel `retry: {attempts, backoff}` and `concurrency: n | {limit, queue}`.
+- `control.intercept({before, after})`, `control.onError(fn)`, `control.configure(settings)`, `control.logLevel(level)`.
+- `SKIP`, `FAIL`, `skip(reason)`, `fail(reason)` for custom operators.
+- `scripts/migrate-v5.ts` (`pnpm migrate:v5 <dir> [--write]`).
+- `demo/v5-quick-start.ts`, `test/cyre-v5.test.ts`.
+
+### Changed
+
+- `distinct()` remembers the last value at its own position in the pipe (`context/operator-state.ts`), so a later
+  `map()` that stamps a timestamp no longer defeats it, and it works with `keepPayload: false`.
+- `branch.destroy()` is synchronous; `getStats()` returns real counts.
+- Registration messages say "Channel registered/updated".
+- Core no longer imports schedule, orchestration or cloud: they register with the control plane
+  (`context/control-state.ts`) when loaded.
+
+### Docs
+
+- Rewritten for v5: `docs/cyre-api-reference.md`, `docs/CYRE-USAGE-GUIDE.md`, `docs/CYRE-LOGIC.md`,
+  `docs/channel-architecture.md`, `docs/hotpath-performance-analysis.md` (measured v4 vs v5 numbers).
+- `comprehensive-guide-to-cyre.md`, `cyre-dynamic-live-features.md` and `cyre-design-patterns-in-holo-carousel.md`
+  are marked as written for v3/v4.
+
+### Internals
+
+- `context/control-state.ts`: init generation, lock tree, subsystem registry, interceptors, concurrency slots.
+- `components/cyre-node.ts` (public handle for root and branches) and `components/cyre-control.ts` (`Cyre.init`,
+  control handle).
+- The timer engine no longer maintains `executionGroups`/`precisionGroups` on every keep/forget; `status()` computes them
+  on demand.
+- The console log threshold moved from a module-level `let` in `sensor.ts` into `context/sensor-state.ts`.
+- `build.ts` builds every entry with shared ESM chunks (one engine state across subpaths) and one CJS bundle with
+  per-entry re-export files.
+
+
 ## 4.8.3
 
 Fixes from `claude/cyre-analysis-2026-11.md`. Regression tests are in `test/cyre-core-fixes.test.ts`.

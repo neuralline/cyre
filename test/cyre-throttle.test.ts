@@ -8,7 +8,7 @@ import {
   vi,
   beforeAll
 } from 'vitest'
-import {cyre} from '../src/index'
+import {cyre} from '../src/compat/v4'
 
 describe('Cyre Throttle Protection', () => {
   beforeAll(async () => {

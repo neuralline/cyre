@@ -1,7 +1,7 @@
 // examples/comprehensive-data-flow.ts
 // Comprehensive example showing Cyre's data flow with response logging
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 /*
 

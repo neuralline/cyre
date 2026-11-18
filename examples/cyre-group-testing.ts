@@ -1,7 +1,7 @@
 // examples/cyre-group-testing.ts
 // Complete exploration of Cyre group system features for Node.js
 
-import {cyre, schema} from '../src/'
+import {cyre, schema} from '../src/compat/v4'
 
 /*
 

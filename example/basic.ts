@@ -1,5 +1,5 @@
 // example/basic.ts
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 //export default cyre
 
 //example use

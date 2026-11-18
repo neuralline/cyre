@@ -11,7 +11,7 @@
 // claude/cyre-compile-flags.test.ts.
 
 import {describe, it, expect, beforeEach, afterEach} from 'vitest'
-import {cyre} from '../src/app'
+import {cyre} from '../src/compat/v4'
 import {metricsState} from '../src/context/metrics-state'
 
 describe('Flag Updates - System State Changes', () => {

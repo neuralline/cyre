@@ -1,7 +1,7 @@
 // example/detailed-logging-test.ts
 // Comprehensive logging example to debug state talents and pipeline execution
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 /*
 

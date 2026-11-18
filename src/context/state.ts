@@ -239,8 +239,6 @@ export interface QuartzState {
   // Timers currently mid-execution - prevents an overlapping tick from
   // re-entering a timer whose async callback hasn't settled yet
   dispatching: Set<string>
-  executionGroups: Map<number, Set<string>>
-  precisionGroups: Map<'high' | 'standard', Set<string>>
   metrics: {
     totalTicks: number
     missedTicks: number
@@ -261,8 +259,6 @@ export const quartzState: QuartzState = {
   lastMonoTime: 0,
   tokenSequence: 0,
   dispatching: new Set<string>(),
-  executionGroups: new Map<number, Set<string>>(),
-  precisionGroups: new Map<'high' | 'standard', Set<string>>(),
   metrics: {
     totalTicks: 0,
     missedTicks: 0,

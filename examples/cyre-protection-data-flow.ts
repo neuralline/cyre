@@ -1,7 +1,7 @@
 // examples/cyre-protection-data-flow.ts
 // Test data flow through protection talents: debounce, delay, repeat, conditions
 
-import {cyre} from '../src/app'
+import {cyre} from '../src/compat/v4'
 
 /*
     Test Cases:

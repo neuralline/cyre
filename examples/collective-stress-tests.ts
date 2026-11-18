@@ -1,6 +1,6 @@
 // src/examples/collective-stress-tests-fixed.ts
 import {useCollective} from '../src/hooks/use-collective'
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 
 // Disable excessive logging during stress tests
 const originalLogLevel = log.getLevel?.() || 'info'

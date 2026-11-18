@@ -1,7 +1,7 @@
 // examples/timeline-integration-example.ts
 // Example showing orchestration using timeline as the one true source
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import {timeline} from '../src/context/state'
 import {metricsState} from '../src/context/metrics-state'
 

@@ -1,7 +1,7 @@
 // examples/breathing-aware-orchestration.ts
 // Orchestration that adapts to system breathing and stress levels
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import {metricsState} from '../src/context/metrics-state'
 
 /*

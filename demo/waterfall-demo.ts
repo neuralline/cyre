@@ -4,7 +4,7 @@
 // against `cyre` as a real npm dependency (see heartbeat.ts for the minimal
 // version of this import pattern).
 
-import {cyre, useBranch, useGroup, log} from 'cyre'
+import {cyre, useBranch, useGroup, log} from 'cyre/compat'
 
 /**
  * 🛰️  ORBITAL COMMAND

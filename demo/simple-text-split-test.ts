@@ -1,7 +1,7 @@
 // demo/simple-text-split-test.ts
 // Simple test to verify text.split fix
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 async function testTextSplitFix() {
   console.log('🧪 Testing text.split fix...')

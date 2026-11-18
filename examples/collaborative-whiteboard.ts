@@ -3,7 +3,7 @@
 // Clean, focused example showing practical collective intelligence
 
 import {useCollective} from '../src/hooks/use-collective'
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 
 /*
     COLLABORATIVE WHITEBOARD EXAMPLE

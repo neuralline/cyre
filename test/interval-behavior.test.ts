@@ -1,7 +1,7 @@
 // test/interval-behavior.test.ts
 
 import {describe, it, expect, vi, beforeEach, afterEach} from 'vitest'
-import {cyre} from '../src/app'
+import {cyre} from '../src/compat/v4'
 import {io, timeline} from '../src/context/state' // Import timeline and io
 
 /**

@@ -18,7 +18,7 @@
 
 */
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 interface TestResults {
   testName: string

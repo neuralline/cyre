@@ -1,128 +1,62 @@
-# Cyre Hotpath Performance Analysis
+# Cyre Hot Path Performance (v5)
 
-## Executive Summary
+Measured 17 Nov 2026 on Node 22 (tsx, Linux container), Cyre 5.0.0 source. Absolute numbers vary by machine and runtime (Bun is usually faster); compare runs on the same machine. Re-run with `pnpm benchmark:speed` (`demo/speed-test-demo.ts`).
 
-**143,000 ops/sec is REASONABLE and GOOD performance** for a reactive event/state management library with advanced features.
+## Calls per second
 
-## Benchmark Results
+Median of 6 alternating runs, 20,000 awaited calls each, same machine for v4 and v5:
 
-From the quick benchmark test:
+| Path | v4.8.4 | v5.0.0 |
+|---|---|---|
+| Fast path (no protections, one handler) | 586k/s | 609k/s |
+| Two-operator pipe (`when` + `map`; v4: `condition` + `transform`) | 523k/s | 509k/s |
 
-- **Cyre Performance**: ~229,216 ops/sec
-- **Direct Function Call**: ~28,866,944 ops/sec
-- **Overhead**: ~99.2%
-- **Average Time**: ~4.36 microseconds per call
+The pipe difference is within run-to-run noise. From `demo/speed-test-demo.ts` (single runs, same session):
 
-## Performance Assessment
+| Path | ops/s |
+|---|---|
+| Throttle guard (calls rejected inside the window) | ~0.8-1.3M |
+| Full pipeline (sequential) | ~340-420k |
+| Fast path, 20k calls fired then awaited together | ~180k |
+| `race` / `waterfall`, 3 handlers | ~150-240k |
+| `parallel` / `sequential`, 3 handlers | ~120-130k |
+| `orchestration.call()`, one step | ~85-170k |
 
-### ✅ GOOD Performance Indicators
+Debounce and buffer are not throughput numbers: an awaited call on a debounced channel resolves when its window settles, so the demo measures the window length.
 
-1. **Above Target**: 229k ops/sec exceeds the 143k ops/sec target
-2. **Industry Competitive**: Comparable to Node.js EventEmitter (~200k ops/sec)
-3. **Feature-Rich**: Performance achieved while maintaining advanced features:
-   - Debounce/Throttle protection
-   - Buffer operations
-   - Pipeline processing
-   - State management
-   - Metrics collection
-   - Error handling
+## Registration
 
-### Performance Context
+Registering 480 channels across 40 branches (some with a debounce or a two-operator pipe): **9-15 ms**. Adding 960 handlers: **~5 ms**. For a typical app, registration is not where boot time goes. Defer building UI instead (held channels, `load`).
 
-| System                  | Ops/sec   | Context                    |
-| ----------------------- | --------- | -------------------------- |
-| Direct function call    | ~29M      | Theoretical maximum        |
-| Promise.resolve         | ~2.8M     | Async overhead             |
-| Node.js EventEmitter    | ~200k     | Industry standard          |
-| **Cyre**                | **~229k** | **With advanced features** |
-| Most reactive libraries | 10k-50k   | Basic event systems        |
+## What the hot path does
 
-## Hotpath Analysis
+```
+call(id, payload)
+  controlState.isIntercepting()   one boolean read
+  io.get(id)                      one Map lookup
+  canCall flags                   precomputed system flags (recuperation, init)
+  _hasFastPath ?                  compiled at channel() time
+    → useDispatch → handler       one handler: direct call, payload stored, response built
+```
 
-### Execution Path Overhead Breakdown
+What keeps it cheap:
 
-The `.call` to `.on` handler execution path includes:
+1. **Compile once.** `channel()` turns protections, pipe operators, scheduling, retry and concurrency into flags and a pre-bound pipeline. A plain channel skips every check.
+2. **Locks off the hot path.** The lock tree is read only at registration. Interceptors cost one boolean read while none is registered.
+3. **Options only when given.** `call(id, payload)` without options takes no extra promise or timer; `{signal, timeout}` wraps only that call.
+4. **Built-in operators are pre-compiled.** `when`, `select`, `map` and `tap` carry their own compiled step, so a pipe is one loop over plain functions.
+5. **Timers in one engine.** Arming or removing a timer is O(1) bookkeeping (~4 µs per debounced call at any timer count). The engine no longer rebuilds group indexes on every keep/forget.
 
-1. **call()** → Input validation, action lookup
-2. **processCall()** → Pipeline execution, scheduling logic
-3. **useDispatch()** → Handler routing, execution strategy
-4. **executeSingleHandler()** → Performance monitoring, metrics
-5. **handler()** → Actual user code execution
+## Bundle size
 
-### Overhead Sources
+| Build | Minified |
+|---|---|
+| v4 single bundle | 135 KB |
+| v5 core entry (`cyre`, standalone) | 101 KB |
+| v5 subpaths (`cyre/schedule`, `/orchestration`, `/metrics`, `/schema`, `/cloud`, `/compat`) | loaded only when imported; share one engine chunk |
 
-1. **Promise/Async overhead**: ~20-30% (unavoidable for async operations)
-2. **Object creation**: ~10-15% (response objects, metadata)
-3. **State management**: ~5-10% (metrics, payload history)
-4. **Function call overhead**: ~5-10% (routing, validation)
-5. **Feature overhead**: ~40-50% (debounce, buffer, pipeline capabilities)
+## Reading the numbers
 
-## Optimization Opportunities
-
-### High-Impact Optimizations
-
-1. **Pre-compiled execution paths**
-
-   - Cache optimized execution strategies
-   - Reduce runtime decision making
-
-2. **Object pooling**
-
-   - Reuse response objects
-   - Minimize garbage collection
-
-3. **Inline critical paths**
-
-   - Optimize single handler case
-   - Reduce function call overhead
-
-4. **Reduce Promise allocations**
-   - Use sync paths where possible
-   - Optimize async/await patterns
-
-### Expected Improvements
-
-With optimizations, Cyre could potentially reach:
-
-- **300k-500k ops/sec** for optimized hot paths
-- **150k-200k ops/sec** for feature-rich paths
-- **50-70% reduction** in overhead
-
-## Real-World Performance
-
-### Use Case Analysis
-
-| Use Case             | Frequency      | Cyre Performance | Assessment            |
-| -------------------- | -------------- | ---------------- | --------------------- |
-| User input events    | 10-100/sec     | ✅ Excellent     | 1000x headroom        |
-| Real-time updates    | 100-1000/sec   | ✅ Excellent     | 100x headroom         |
-| High-frequency data  | 1000-10000/sec | ✅ Good          | 10x headroom          |
-| Ultra-high frequency | 10000+/sec     | ⚠️ Monitor       | Consider optimization |
-
-### Memory Efficiency
-
-- **Memory per call**: ~4-8 bytes (very efficient)
-- **No memory leaks**: Proper cleanup observed
-- **Scalable**: Performance maintained under load
-
-## Conclusion
-
-### 143,000 ops/sec Assessment: ✅ REASONABLE
-
-**Reasons why this is good performance:**
-
-1. **Feature-Rich**: Achieved while maintaining advanced reactive features
-2. **Industry Competitive**: Comparable to Node.js EventEmitter
-3. **Scalable**: Sufficient for most real-world applications
-4. **Optimizable**: Clear path to 300k+ ops/sec with targeted improvements
-
-### Recommendations
-
-1. **For Current Use**: 143k ops/sec is excellent for most applications
-2. **For High-Performance**: Consider optimizations for 300k+ ops/sec
-3. **For Ultra-High Frequency**: Implement specialized fast paths
-4. **For Production**: Monitor performance under real load
-
-### Final Verdict
-
-**143,000 ops/sec is REASONABLE and GOOD performance** for a reactive library with Cyre's feature set. The performance is competitive with industry standards and provides sufficient headroom for most applications. While there's room for optimization, the current performance is not a bottleneck for typical use cases.
+- Every call is awaited and returns a full response object, so Cyre will always be well below a direct function call. What it buys: protections, validation, a status for every outcome, contained handler errors.
+- Concurrent fire-then-await throughput is lower than sequential, because every call's promise is alive at once.
+- Under stress the breathing system may slow timers and reject non-critical calls; `priority: {level: 'critical'}` channels keep running.

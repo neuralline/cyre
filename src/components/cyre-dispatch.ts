@@ -13,6 +13,7 @@ import {MSG} from '../config/cyre-config'
 import {sensor} from '../components/sensor'
 import payloadState from '../context/payload-state'
 import {getHandlers} from './cyre-on'
+import {controlState} from '../context/control-state'
 
 /*
       C.Y.R.E - D.I.S.P.A.T.C.H
@@ -43,6 +44,30 @@ const isIntraLinkSignal = (
 
 const MAX_CHAIN_DEPTH = 10
 
+/** Marks a handler return value as an explicit chain signal (v5) */
+export const LINK: unique symbol = Symbol('cyre.link')
+
+export interface LinkSignal {
+  readonly id: string
+  readonly payload?: ActionPayload
+  readonly [LINK]: true
+}
+
+/**
+ * v5 chaining: `return link('next/id', payload)` from a handler calls the
+ * next channel. On v5 channels (intraLink: 'explicit', the default for
+ * cyre.channel()) this is the only chain signal - a plain {id, payload}
+ * return value is just data.
+ */
+export const link = (id: string, payload?: ActionPayload): LinkSignal =>
+  Object.freeze({id, payload, [LINK]: true as const})
+
+const isLinkSignal = (value: unknown): boolean =>
+  !!value &&
+  typeof value === 'object' &&
+  (value as any)[LINK] === true &&
+  io.get((value as any).id) !== undefined
+
 // app.ts imports this file, so its chained call entry is resolved lazily
 // to dodge the circular dependency - once, not with an `await import()`
 // on every hop
@@ -68,7 +93,21 @@ const followIntraLink = async (
   // a handler whose return value is domain data that happens to look like
   // {id} or {id, payload}
   if (action.intraLink === false) return response
-  if (!response.ok || !isIntraLinkSignal(response.payload)) return response
+  if (!response.ok) return response
+  if (action.intraLink === 'explicit') {
+    if (!isLinkSignal(response.payload)) {
+      // Migration aid: a v4-style {id, payload} return aimed at a real
+      // channel is data on a v5 channel. Say so once per channel.
+      if (isIntraLinkSignal(response.payload) && controlState.firstTime(`link:${action.id}`)) {
+        sensor.warn(
+          `${action.id} returned {id: '${(response.payload as any).id}', payload} - on v5 channels that is plain data. Return link(id, payload) to chain, or set intraLink: true on the channel.`
+        )
+      }
+      return response
+    }
+  } else if (!isIntraLinkSignal(response.payload)) {
+    return response
+  }
 
   if (depth >= MAX_CHAIN_DEPTH) {
     sensor.warn(
@@ -199,7 +238,21 @@ export const useDispatch = async (
 
   try {
     // Get handlers using array-based storage
-    const handlers = getHandlers(action.id)
+    let handlers = getHandlers(action.id)
+
+    // v5 held channel: nobody is listening yet and the channel names a
+    // loader (e.g. a panel created on first open). Run it once - it
+    // registers the handlers - then dispatch THIS call to them. No second
+    // call, so throttle/debounce/pipe are not applied twice.
+    if (handlers.length === 0 && typeof action.load === 'function') {
+      const loaded = await controlState.runLoader(action.load)
+      if (!loaded.ok) {
+        const message = `Loading handlers for ${action.id} failed: ${loaded.error}`
+        sensor.error(message, action.id)
+        return {ok: false, payload: null, message, error: loaded.error, status: 'failed'}
+      }
+      handlers = getHandlers(action.id)
+    }
 
     // State channel with nobody listening: holding the value IS the job -
     // store it (req, and res so existing cyre.get(id).res.payload readers

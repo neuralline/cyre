@@ -1,4 +1,4 @@
-import {cyre} from '../src/app'
+import {cyre} from '../src/compat/v4'
 /*
 
     C.Y.R.E. - Q.U.A.N.T.U.M. S.U.R.G.E.

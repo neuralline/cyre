@@ -1,7 +1,7 @@
 // example/schema-examples.ts
 // Schema validation usage examples
 
-import {cyre, schema} from '../src'
+import {cyre, schema} from '../src/compat/v4'
 
 /*
 

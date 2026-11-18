@@ -1,7 +1,7 @@
 // demo/orchestration-demo.ts
 // Comprehensive Cyre Orchestration Demo
 
-import cyre from '../src'
+import cyre from '../src/compat/v4'
 import {orchestration} from '../src/orchestration/orchestration-engine'
 import type {OrchestrationConfig} from '../src/types/orchestration'
 

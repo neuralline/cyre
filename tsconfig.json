@@ -46,7 +46,7 @@
     "paths": {
       "@/*": ["./src/*"],
       "cyre": ["./src/index.ts"],
-      "cyre/*": ["./src/*"]
+      "cyre/*": ["./src/entries/*"]
     }
   },
   "include": ["src/**/*"],

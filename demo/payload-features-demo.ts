@@ -7,7 +7,7 @@
 //   5. resetPayload(id) - clear a channel's payload, keep the channel
 // Run with `npx tsx demo/payload-features-demo.ts` or
 // `bun demo/payload-features-demo.ts`.
-import {cyre, useMetrics, mostGated} from '../src'
+import {cyre, useMetrics, mostGated} from '../src/compat/v4'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 

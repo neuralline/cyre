@@ -11,7 +11,7 @@
  * 4. True interval constraints
  */
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 class ExtremeBottleneckTest {
   /**

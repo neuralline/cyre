@@ -49,7 +49,7 @@
 // times. This is the shape a channel-based system is actually good at: a
 // stable, addressable graph of long-lived nodes - not disposable
 // call-stack frames wearing a channel costume.
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 // =============================================================================
 // Network shape + training config

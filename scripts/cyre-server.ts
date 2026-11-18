@@ -2,7 +2,7 @@
 // Cyre server using core features and existing metrics API
 
 import {createServer, Server} from 'http'
-import cyre, {log} from '../src'
+import cyre, {log} from '../src/compat/v4'
 //import {metrics} from '../src/metrics/integration'
 import {metricsState} from '../src/context/metrics-state'
 //import {metricsCore} from '../src/metrics'

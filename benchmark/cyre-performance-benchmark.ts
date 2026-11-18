@@ -11,7 +11,7 @@
  * - Subscribers (.on) handle responses and update state
  */
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 interface TrueSprayResult {
   testName: string

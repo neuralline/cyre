@@ -1,4 +1,4 @@
-# CYRE Channel Architecture Guide
+# Cyre Channel Architecture (v5)
 
 ## Understanding CYRE's Channel-Based Model
 
@@ -10,10 +10,10 @@ CYRE uses a **channel-based communication architecture** rather than the traditi
 │                                                                              │
 │  ┌──────────┐       ┌───────────────────────┐        ┌───────────────────┐   │
 │  │          │       │  Protection Layers    │        │                   │   │
-│  │ .action  │───────►  • Throttle           ├────────► .on Handler       │   │
-│  │          │       │  • Debounce           │        │                   │   │
-│  └──────────┘       │  • Change Detection   │        └─────────┬─────────┘   │
-│       ▲             │  • Circuit Breaker    │                  │             │
+│  │ .channel │───────►  • Throttle / Debounce├────────► .on Handler       │   │
+│  │          │       │  • Buffer, concurrency│        │                   │   │
+│  └──────────┘       │  • Pipe (schema, when,│        └─────────┬─────────┘   │
+│       ▲             │    distinct, map ...) │                  │             │
 │       │             └───────────────────────┘                  │             │
 │       │                                                        │             │
 │       │             ┌───────────────────────┐                  │             │
@@ -22,161 +22,122 @@ CYRE uses a **channel-based communication architecture** rather than the traditi
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## How CYRE Channels Work
+## How Cyre channels work
 
-In CYRE, the **channel ID** is the central concept that connects all operations:
+The **channel id** connects everything:
 
-1. **Channel Creation** - A channel is established with `.action()`
-2. **Sending TO Channel** - Messages are sent to the channel with `.call()`
-3. **Receiving FROM Channel** - Handlers subscribe to the channel with `.on()`
+1. **Create** the channel with `cyre.channel({id, ...})` - its protections, pipe, schedule and execution settings are compiled once, here.
+2. **Send** to it with `cyre.call(id, payload)`.
+3. **Receive** from it with `cyre.on(id, handler)`.
 
-Each channel has its own:
+Each channel has its own protections, its own pipe, its own state record (`cyre.get(id)`) and its own metrics. One noisy channel throttles itself; it does not slow the others.
 
-- Protection mechanisms (throttle, debounce, change detection)
-- State tracking
-- Middleware processing pipeline
-- Execution queue
+## Difference from traditional event systems
 
-## Difference from Traditional Event Systems
+| Event emitter / pub-sub | Cyre |
+|---|---|
+| subscribe to an event **type** | subscribe to a channel **id** |
+| fire and forget | every call resolves with a response (`ok`, `status`, `payload`) |
+| rate limiting by hand | `throttle`, `debounce`, `buffer`, `concurrency` per channel |
+| validation by hand | `pipe: [required(), schema(s), when(fn)]` |
+| a throwing listener can crash the emit | a throwing handler is contained (`status: 'failed'`) |
+| any code can add events at any time | channels are commissioned, then the node is locked |
 
-| Traditional Event Systems          | CYRE Channel System                      |
-| ---------------------------------- | ---------------------------------------- |
-| Subscribe to event **types**       | Subscribe to channel **IDs**             |
-| Multiple handlers for same type    | One handler per channel ID (recommended) |
-| Type-based filtering               | Channel-based routing                    |
-| `emitter.on('eventType', handler)` | `cyre.on('channelId', handler)`          |
-
-## Code Example: Creating and Using Channels
+## Creating and using a channel
 
 ```typescript
-// 1. CREATE CHANNEL: Define a user update channel with protection
-cyre.action({
-  id: 'user-profile-update', // Channel ID - the key identifier
-  type: 'user', // Optional grouping category
-  payload: {initial: true}, // Initial payload state
-  throttle: 500, // Protection: max 1 call per 500ms
-  debounce: 200, // Protection: collapse rapid calls
-  detectChanges: true // Protection: only process if payload changed
+import {cyre, distinct} from 'cyre'
+
+// 1. create - the id is the key
+cyre.channel({
+  id: 'user/profile-update',
+  payload: {initial: true}, // default payload
+  throttle: 500,            // at most one execution per 500 ms
+  pipe: [distinct()]        // skip a payload equal to the last one
 })
 
-// 2. SUBSCRIBE FROM CHANNEL: Set up a handler to process channel data
-cyre.on('user-profile-update', payload => {
-  // This handler ONLY receives messages from the 'user-profile-update' channel
-  console.log('Processing user update:', payload)
+// 2. receive
+cyre.on('user/profile-update', profile => {
+  saveProfile(profile)
   return {success: true}
 })
 
-// 3. SEND TO CHANNEL: Send data to the channel
-cyre.call('user-profile-update', {
-  userId: 123,
-  name: 'Alex Chen',
-  department: 'Engineering'
-})
+// 3. send
+const res = await cyre.call('user/profile-update', {userId: 123, name: 'Alex Chen'})
+res.status // 'executed' | 'throttled' | 'skipped' | ...
 ```
 
-## Common Mistakes to Avoid
+## Common mistakes
 
-### ❌ Incorrect: Subscribing to Type Instead of ID
+**Calling before creating.** `cyre.on()` does not create a channel; `cyre.call()` on an id that was never passed to `cyre.channel()` resolves `rejected` ("Channel does not exist").
+
+**Grouping by a field instead of by path.** There is no event type to subscribe to. Group related channels by id prefix or, better, a branch:
 
 ```typescript
-// WRONG - This won't work!
-cyre.action({id: 'user-update', type: 'user'})
-cyre.on('user', payload => {
-  /* Never called */
-})
+const user = cyre.branch('user')
+user.channel([{id: 'create'}, {id: 'update'}, {id: 'delete'}])  // user/create, user/update, user/delete
 ```
 
-### ✅ Correct: Subscribe to the Channel ID
+**Two stateful handlers on one channel.** With 2+ handlers the default dispatch is parallel, so two outposts that each toggle the same thing cancel out. Keep one owner per channel, or pick a `dispatch` strategy deliberately.
+
+## Advanced channel concepts
+
+### One factory, many outposts
+
+A channel usually has one **factory** handler (the business logic) and any number of **outposts** (UI delivery). Outposts can subscribe after boot: a soft lock keeps `on()` open.
 
 ```typescript
-// CORRECT
-cyre.action({id: 'user-update', type: 'user'})
-cyre.on('user-update', payload => {
-  /* Works properly */
-})
+cyre.on('scene/selected', renderNotes)   // outpost 1
+cyre.on('scene/selected', setStatus)     // outpost 2 - knows nothing about outpost 1
 ```
 
-## Advanced Channel Concepts
+### Chaining
 
-### Multiple Subscribers to One Channel
-
-While possible, it's generally recommended to have just one subscriber per channel to maintain a clear flow and avoid side effects:
+A handler hands off to the next channel by returning `link()`:
 
 ```typescript
-// Both handlers will receive messages from this channel
-cyre.on('metrics-update', logger)
-cyre.on('metrics-update', dashboard) // Works but may have side effects
-```
+import {link} from 'cyre'
 
-### Channel Groups with Type
-
-The `type` property allows logical grouping of related channels:
-
-```typescript
-// Channels grouped by 'user' type
-cyre.action({id: 'user-create', type: 'user'})
-cyre.action({id: 'user-update', type: 'user'})
-cyre.action({id: 'user-delete', type: 'user'})
-
-// Channels grouped by 'invoice' type
-cyre.action({id: 'invoice-create', type: 'invoice'})
-cyre.action({id: 'invoice-finalize', type: 'invoice'})
-```
-
-### Channel Chaining
-
-Channels can create chains by returning the next channel ID:
-
-```typescript
-cyre.on('validate-user', userData => {
-  const isValid = validateUser(userData)
-
-  // Chain to the next appropriate channel
-  return {
-    id: isValid ? 'process-valid-user' : 'handle-invalid-user',
-    payload: {...userData, validated: true, valid: isValid}
-  }
-})
-```
-
-## Why Choose Channel-Based Architecture?
-
-CYRE's channel architecture offers several advantages:
-
-1. **Isolation**: Each channel operates independently, preventing cascade failures
-2. **Protection**: Fine-grained control over throttling and debouncing per channel
-3. **Clarity**: Clear mapping of which handlers process which data
-4. **Horizontal Scaling**: Add more channels as your system grows, without increased complexity
-5. **Predictability**: Each channel's behavior is self-contained and deterministic
-6. **Performance**: Optimized handling of rate-limiting and system stress
-
-## Best Practices
-
-1. **Descriptive Channel IDs**: Use clear, specific IDs like `invoice-process-payment` rather than generic ones like `process`
-
-2. **One Handler Per Channel**: Maintain a 1:1 relationship between channels and handlers when possible
-
-3. **Group Related Channels**: Use the `type` property to organize related channels
-
-4. **Use Factory Functions**: Create helper functions that set up both the action and handler together:
-
-```typescript
-// Factory function for creating complete channels
-const createChannel = (id, options, handler) => {
-  cyre.action({id, ...options})
-  return cyre.on(id, handler)
-}
-
-// Usage
-createChannel('user-login', {type: 'auth', debounce: 300}, credentials =>
-  authenticateUser(credentials)
+cyre.on('user/validate', user =>
+  link(isValid(user) ? 'user/process' : 'user/reject', {...user, validated: true})
 )
 ```
 
-5. **Document Channel Relationships**: When building complex systems, diagram channel relationships and chains
+A returned plain object - even one shaped `{id, payload}` - is just data.
+
+### Namespaces: branches
+
+A branch gives a feature its own path, so the same local ids can exist many times without colliding:
+
+```typescript
+const hero = cyre.branch('hero')
+const gallery = cyre.branch('gallery')
+hero.channel({id: 'next'})
+gallery.channel({id: 'next'})
+await cyre.call('gallery/next')
+```
+
+### The channel set is fixed at runtime
+
+Commission every channel at boot, then lock. A lock is per node and freezes the channel set (new channels, forgets and branches); outposts can still subscribe. Features that load later get their own branch, registered when first needed (`cyre.branch('share', {load})`), and a panel's opener channel can create the panel on its first call (`cyre.channel({id, load})`).
+
+## Why channels
+
+1. **Isolation** - each channel's protections and state are its own; a flood on one does not starve the others.
+2. **Protection close to the data** - throttle, debounce, validation and dedupe are declared on the channel, not scattered through components.
+3. **Answers, not just events** - every call resolves with what happened and why.
+4. **Decoupling** - components never import each other; they share channel ids.
+5. **An allowlist** - only commissioned channels are callable, and locks keep the set fixed.
+6. **Speed** - a channel with no protections compiles to a direct dispatch.
+
+## Best practices
+
+1. **Name ids `domain/verb` and `domain/event`**: `scene/select` (command), `scene/selected` (broadcast).
+2. **One factory per channel**; as many outposts as you need.
+3. **Put protections on the channel**, not in the component.
+4. **Use branches for features**, absolute ids (`cyre.call('project/save')`) to cross between them.
+5. **Commission at boot, lock, then only call**; load optional features through held branches or held channels.
 
 ## Summary
 
-CYRE's channel-based architecture is a deliberate design choice that prioritizes reliability, protection, and horizontal scaling over the more common type-based event systems. By understanding the channel model, you can fully leverage CYRE's powerful features for building robust, 24/7 systems.
-
-When working with CYRE, remember: **the ID is the channel**, and you always subscribe to the channel with `.on(ID)`, not the type.
+The id is the channel. Create it with `channel()`, listen with `on(id)`, send with `call(id)` - and branch on the response's `status`.

@@ -1,7 +1,7 @@
 // smart-factory-functional.ts
 // Functional implementation showcasing full Cyre capabilities
 
-import {cyre, log, schema} from '../src/index'
+import {cyre, log, schema} from '../src/compat/v4'
 
 // Production state (functional approach)
 let productionStats = {

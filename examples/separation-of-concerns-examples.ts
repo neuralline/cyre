@@ -1,7 +1,7 @@
 // examples/separation-of-concerns-examples.ts
 // Examples showing clear separation between channel and action concerns
 
-import {cyre} from '../src/app'
+import {cyre} from '../src/compat/v4'
 
 /*
 

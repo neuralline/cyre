@@ -23,7 +23,7 @@
 // would kill the vitest worker. Teardown instead deactivates + forgets every
 // orchestration this file registered.
 import {describe, it, expect, beforeAll, afterAll} from 'vitest'
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 

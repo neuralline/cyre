@@ -1,7 +1,7 @@
 // src/components/cyre-on.ts
 // Pure handler registration system - order agnostic
 
-import {metricsState} from '../context/metrics-state'
+import {controlState} from '../context/control-state'
 import {MSG} from '../config/cyre-config'
 import {subscribers, io} from '../context/state'
 import type {
@@ -353,13 +353,24 @@ export const subscribe = (
   idOrSubscriptions: string | Array<{id: string; handler: EventHandler}>,
   handler?: EventHandler
 ): SubscriptionResponse => {
-  // HOT PATH OPTIMIZATION: Check system state before processing
-  const {allowed, messages} = metricsState.canRegister()
-  if (!allowed) {
-    sensor.error(messages.join(', '))
-    return {
-      ok: false,
-      message: messages.join(', ')
+  // Registration gate: system state plus the lock of the node each
+  // channel belongs to (v5 lock tree, context/control-state.ts)
+  const ids = Array.isArray(idOrSubscriptions)
+    ? idOrSubscriptions.map(entry => entry?.id)
+    : [idOrSubscriptions]
+  for (const channelId of ids) {
+    // 'handler': a soft lock keeps on() open (late outposts); strict and
+    // global locks close it
+    const {allowed, messages} = controlState.canRegisterAt(
+      typeof channelId === 'string' ? controlState.nodeOf(channelId) : '',
+      'handler'
+    )
+    if (!allowed) {
+      sensor.error(messages.join(', '))
+      return {
+        ok: false,
+        message: messages.join(', ')
+      }
     }
   }
 

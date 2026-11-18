@@ -10,7 +10,7 @@ import {
   hottest,
   slowest,
   errorProne
-} from '../src/index'
+} from '../src/compat/v4'
 import {updateBreathingFromMetrics} from '../src/context/metrics-state'
 import {metricsStream} from '../src/context/metrics-stream'
 import type {ChannelMetricsRow} from '../src/context/metrics-stream'

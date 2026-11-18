@@ -30,8 +30,9 @@
 
 */
 
-import type {CyreInstance} from '../app'
-import {cyre} from '../app'
+import {core as cyre} from '../app'
+import {cyre as rootNode} from '../components/cyre-node'
+import type {HookInstance as CyreInstance} from './use-cyre'
 import type {Branch} from '../types/hooks'
 import type {
   ChannelMetricsResult,
@@ -125,7 +126,7 @@ export interface MetricsHook {
  * useMetrics(hero, {channelId: 'next-slide'}).watch(console.log)
  */
 export const useMetrics = (
-  instance: CyreInstance | Branch = cyre,
+  instance: CyreInstance = rootNode,
   config: UseMetricsConfig = {}
 ): MetricsHook => {
   if (!instance) {
@@ -139,11 +140,10 @@ export const useMetrics = (
   }
 
   if (
-    typeof instance.path !== 'function' ||
-    typeof instance.action !== 'function'
+    typeof instance.path !== 'function'
   ) {
     sensor.error(
-      'Invalid instance - missing required methods (path, action)',
+      'Invalid instance - missing required method path()',
       'use-metrics',
       'validation',
       'error'

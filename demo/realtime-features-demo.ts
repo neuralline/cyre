@@ -1,7 +1,7 @@
 // demo/realtime-features-demo.ts
 // Real-world uses of buffer, debounce and delay - each scenario picks the
 // protection that actually fits the problem, not just to show it off.
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 

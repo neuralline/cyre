@@ -1,6 +1,6 @@
 // test/use-cloud.test.ts
 import {describe, it, expect, beforeEach, afterEach, vi} from 'vitest'
-import {cyre, useCloud, useBranch, poll, supabaseLive} from '../src/index'
+import {cyre, useCloud, useBranch, poll, supabaseLive} from '../src/compat/v4'
 import {cloudState} from '../src/context/cloud-state'
 
 /*
