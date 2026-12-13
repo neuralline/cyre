@@ -340,10 +340,13 @@ export const dataDefinitions: Record<string, (value: any) => DataDefResult> = {
   detectChanges: (value: any): DataDefResult => {
     if (value === undefined) return {ok: true, data: undefined}
 
-    if (!isBoolean(value)) {
+    // A comparator `(previous, next) => boolean` (true = changed) is also
+    // accepted - for payloads where the built-in deep comparison is the
+    // wrong test (compare one field, ignore a timestamp, ...)
+    if (!isBoolean(value) && typeof value !== 'function') {
       return {
         ok: false,
-        error: `DetectChanges must be true or false, but received ${describeValue(
+        error: `DetectChanges must be true, false or a (previous, next) => boolean function, but received ${describeValue(
           value
         )}`,
         suggestions: [
@@ -658,6 +661,111 @@ export const dataDefinitions: Record<string, (value: any) => DataDefResult> = {
   payload: (value: any): DataDefResult => ({ok: true, data: value}),
   type: (value: any): DataDefResult => ({ok: true, data: value}),
   priority: (value: any): DataDefResult => ({ok: true, data: value}),
+  intraLink: (value: any): DataDefResult => {
+    if (value === undefined) return {ok: true, data: undefined}
+    if (!isBoolean(value) && value !== 'explicit') {
+      return {
+        ok: false,
+        error: `intraLink must be true, false or 'explicit', but received ${describeValue(
+          value
+        )}`,
+        suggestions: [
+          'Use false when this channel\'s handler returns domain data shaped like {id} or {id, payload}',
+          'Omit it (default true) to let a returned {id, payload} trigger the next channel'
+        ]
+      }
+    }
+    return {ok: true, data: value}
+  },
+  // v5 fields
+  pipe: (value: any): DataDefResult => {
+    if (value === undefined) return {ok: true, data: undefined}
+    if (!Array.isArray(value)) {
+      return {
+        ok: false,
+        error: `pipe must be an array of operators, but received ${describeValue(value)}`,
+        suggestions: ['pipe: [schema(s), when(fn), distinct(), map(fn)]']
+      }
+    }
+    const bad = value.findIndex(op => !isFunction(op))
+    if (bad >= 0) {
+      return {
+        ok: false,
+        error: `pipe[${bad}] must be an operator function, but received ${describeValue(value[bad])}`,
+        suggestions: ['Import operators from cyre: schema, required, when, select, map, distinct, tap']
+      }
+    }
+    return {ok: true, data: value}
+  },
+  retry: (value: any): DataDefResult => {
+    if (value === undefined) return {ok: true, data: undefined}
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      !isNumber(value.attempts) ||
+      value.attempts < 1 ||
+      (value.backoff !== undefined && !isNumber(value.backoff) && !isFunction(value.backoff))
+    ) {
+      return {
+        ok: false,
+        error: `retry must be {attempts: number >= 1, backoff?: ms | (attempt) => ms}, but received ${describeValue(value)}`
+      }
+    }
+    return {ok: true, data: value}
+  },
+  concurrency: (value: any): DataDefResult => {
+    if (value === undefined) return {ok: true, data: undefined}
+    const config = isNumber(value) ? {limit: value, queue: 0} : value
+    if (
+      !config ||
+      typeof config !== 'object' ||
+      !isNumber(config.limit) ||
+      config.limit < 1 ||
+      (config.queue !== undefined && (!isNumber(config.queue) || config.queue < 0))
+    ) {
+      return {
+        ok: false,
+        error: `concurrency must be a number >= 1 or {limit, queue?}, but received ${describeValue(value)}`
+      }
+    }
+    return {ok: true, data: {limit: config.limit, queue: config.queue ?? 0}}
+  },
+  timeout: (value: any): DataDefResult => {
+    if (value === undefined) return {ok: true, data: undefined}
+    if (!isNumber(value) || value < 0) {
+      return {ok: false, error: `timeout must be a number of ms >= 0, but received ${describeValue(value)}`}
+    }
+    return {ok: true, data: value}
+  },
+  link: (value: any): DataDefResult => {
+    if (value === undefined) return {ok: true, data: undefined}
+    const target = value && typeof value === 'object' ? value.to : value
+    const validTarget = (typeof target === 'string' && target.length > 0) || isFunction(target)
+    const validMap = !(value && typeof value === 'object') || value.map === undefined || isFunction(value.map)
+    if (!validTarget || !validMap) {
+      return {
+        ok: false,
+        error: `link must be a channel id, a function of the result, or {to, map?}, but received ${describeValue(value)}`,
+        suggestions: [
+          "link: 'scene/selected'",
+          "link: result => (result.valid ? 'data/process' : 'data/reject')",
+          "link: {to: 'file/saved', map: result => ({path: result.path})}"
+        ]
+      }
+    }
+    return {ok: true, data: value}
+  },
+  load: (value: any): DataDefResult => {
+    if (value === undefined) return {ok: true, data: undefined}
+    if (!isFunction(value)) {
+      return {
+        ok: false,
+        error: `load must be a function that registers the channel's handlers (e.g. () => import('./panel').then(m => m.create())), but received ${describeValue(value)}`
+      }
+    }
+    return {ok: true, data: value}
+  },
+  _hasExtras: (value: any): DataDefResult => ({ok: true, data: value}),
   _hasFastPath: (value: any): DataDefResult => ({ok: true, data: value}),
   _keepPayload: (value: any): DataDefResult => ({ok: true, data: value}),
   _history: (value: any): DataDefResult => ({ok: true, data: value}),

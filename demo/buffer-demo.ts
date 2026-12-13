@@ -1,5 +1,5 @@
 // demo/buffer-demo.ts
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 

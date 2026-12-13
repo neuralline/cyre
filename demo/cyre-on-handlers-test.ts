@@ -1,7 +1,7 @@
 // demo/cyre-on-handlers-test.ts
 // Comprehensive testing of .on handlers, subscriptions, and error scenarios
 
-import {cyre, useBranch, useCyre} from '../src'
+import {cyre, useBranch, useCyre} from '../src/compat/v4'
 import {performance} from 'perf_hooks'
 
 /* 

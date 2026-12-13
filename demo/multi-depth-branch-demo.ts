@@ -1,7 +1,7 @@
 // demo/multi-depth-branch-demo.ts
 // Multi-depth branch system testing channel IDs, paths, and call functionality
 
-import {cyre, useBranch} from '../src'
+import {cyre, useBranch} from '../src/compat/v4'
 
 /**
  * 🌳 MULTI-DEPTH BRANCH TESTING SYSTEM

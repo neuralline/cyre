@@ -3,27 +3,43 @@ import {
   describe,
   it,
   expect,
+  beforeAll,
+  afterAll,
   beforeEach,
   afterEach,
-  vi,
-  beforeAll
+  vi
 } from 'vitest'
-import {cyre} from '../src/index'
-import type {CyreResponse, ActionPayload} from '../src/types/core'
+import {
+  Cyre,
+  cyre,
+  distinct,
+  map,
+  required,
+  schema,
+  select,
+  when
+} from '../src/index'
+import type {CyreControl, CyreResponse} from '../src/index'
 
 describe('Cyre Expert Level Features', () => {
-  beforeAll(async () => {
-    await cyre.init()
+  let control: CyreControl
+
+  beforeAll(() => {
+    const init = Cyre.init()
+    control = init.control!
   })
 
-  beforeEach(async () => {
-    cyre.clear()
-    await cyre.init()
+  beforeEach(() => {
+    control.reset()
   })
 
   afterEach(() => {
     vi.clearAllTimers()
-    cyre.clear()
+    control.reset()
+  })
+
+  afterAll(async () => {
+    await control.shutdown()
   })
 
   describe('Advanced Schema System', () => {
@@ -38,10 +54,9 @@ describe('Cyre Expert Level Features', () => {
 
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'user-registration',
-        schema: userValidator,
-        required: true
+        pipe: [required(), schema(userValidator)]
       })
       cyre.on('user-registration', handler)
 
@@ -74,9 +89,9 @@ describe('Cyre Expert Level Features', () => {
         return {ok: false, errors: ['Invalid data']}
       })
 
-      cyre.action({
+      cyre.channel({
         id: 'status-update',
-        schema: strictValidator
+        pipe: [schema(strictValidator)]
       })
       cyre.on('status-update', vi.fn())
 
@@ -100,9 +115,9 @@ describe('Cyre Expert Level Features', () => {
 
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'data-transform',
-        schema: transformValidator
+        pipe: [schema(transformValidator)]
       })
       cyre.on('data-transform', handler)
 
@@ -130,9 +145,9 @@ describe('Cyre Expert Level Features', () => {
 
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'flexible-data',
-        schema: flexibleValidator
+        pipe: [schema(flexibleValidator)]
       })
       cyre.on('flexible-data', handler)
 
@@ -155,22 +170,24 @@ describe('Cyre Expert Level Features', () => {
       const transformationLog: string[] = []
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'pipeline-test',
-        // Multiple talents in pipeline
-        required: true,
-        selector: (payload: any) => {
-          transformationLog.push('selector')
-          return payload.data
-        },
-        condition: (payload: any) => {
-          transformationLog.push('condition')
-          return payload.length > 0
-        },
-        transform: (payload: any) => {
-          transformationLog.push('transform')
-          return payload.toUpperCase()
-        }
+        // Multiple operators in pipe
+        pipe: [
+          required(),
+          select((payload: any) => {
+            transformationLog.push('selector')
+            return payload.data
+          }),
+          when((payload: any) => {
+            transformationLog.push('condition')
+            return payload.length > 0
+          }),
+          map((payload: any) => {
+            transformationLog.push('transform')
+            return payload.toUpperCase()
+          })
+        ]
       })
       cyre.on('pipeline-test', handler)
 
@@ -183,10 +200,12 @@ describe('Cyre Expert Level Features', () => {
     it('should handle talent pipeline failures gracefully', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'pipeline-fail-test',
-        condition: () => false, // This will block execution
-        transform: (payload: any) => payload.toUpperCase()
+        pipe: [
+          when(() => false), // This will block execution
+          map((payload: any) => payload.toUpperCase())
+        ]
       })
       cyre.on('pipeline-fail-test', handler)
 
@@ -200,14 +219,17 @@ describe('Cyre Expert Level Features', () => {
     it('should support complex data transformations', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'complex-transform',
-        selector: (payload: any) => payload.items,
-        transform: (items: any[]) =>
-          items
-            .filter(item => item.active)
-            .map(item => ({...item, processed: true}))
-            .sort((a, b) => a.priority - b.priority)
+        pipe: [
+          select((payload: any) => payload.items),
+          map((items: any[]) =>
+            items
+              .filter(item => item.active)
+              .map(item => ({...item, processed: true}))
+              .sort((a, b) => a.priority - b.priority)
+          )
+        ]
       })
       cyre.on('complex-transform', handler)
 
@@ -245,9 +267,9 @@ describe('Cyre Expert Level Features', () => {
     it('should handle required validation with different payload types', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'required-test',
-        required: true
+        pipe: [required()]
       })
       cyre.on('required-test', handler)
 
@@ -282,7 +304,7 @@ describe('Cyre Expert Level Features', () => {
         return 'result2'
       })
 
-      cyre.action({
+      cyre.channel({
         id: 'parallel-execution',
         dispatch: 'parallel'
       })
@@ -302,7 +324,7 @@ describe('Cyre Expert Level Features', () => {
       const handler2 = vi.fn((data: any) => ({...data, step2: true}))
       const handler3 = vi.fn((data: any) => ({...data, step3: true}))
 
-      cyre.action({
+      cyre.channel({
         id: 'waterfall-test',
         dispatch: 'waterfall'
       })
@@ -336,7 +358,7 @@ describe('Cyre Expert Level Features', () => {
       })
       const handler3 = vi.fn((data: any) => ({...data, step3: true}))
 
-      cyre.action({
+      cyre.channel({
         id: 'waterfall-continue-test',
         dispatch: 'waterfall',
         errorStrategy: 'continue'
@@ -373,7 +395,7 @@ describe('Cyre Expert Level Features', () => {
       })
       const handler3 = vi.fn((data: any) => ({...data, step3: true}))
 
-      cyre.action({
+      cyre.channel({
         id: 'waterfall-failfast-test',
         dispatch: 'waterfall',
         errorStrategy: 'fail-fast'
@@ -403,7 +425,7 @@ describe('Cyre Expert Level Features', () => {
         return 'fast-result'
       })
 
-      cyre.action({
+      cyre.channel({
         id: 'race-execution',
         dispatch: 'race'
       })
@@ -424,7 +446,7 @@ describe('Cyre Expert Level Features', () => {
     it('should track request-response pairs', async () => {
       const handler = vi.fn((data: any) => `processed-${data}`)
 
-      cyre.action({id: 'payload-tracking'})
+      cyre.channel({id: 'payload-tracking'})
       cyre.on('payload-tracking', handler)
 
       await cyre.call('payload-tracking', 'test-data')
@@ -444,7 +466,7 @@ describe('Cyre Expert Level Features', () => {
     it('should maintain payload history', async () => {
       const handler = vi.fn()
 
-      cyre.action({id: 'history-test'})
+      cyre.channel({id: 'history-test'})
       cyre.on('history-test', handler)
 
       // Make multiple calls
@@ -457,40 +479,50 @@ describe('Cyre Expert Level Features', () => {
       expect(current.req).toBe('data3')
     })
 
-    it('should detect payload changes correctly', () => {
-      cyre.action({
+    it('should detect payload changes correctly', async () => {
+      const handler = vi.fn()
+      cyre.channel({
         id: 'change-detection',
-        payload: {initial: 'value'}
+        pipe: [distinct()]
       })
+      cyre.on('change-detection', handler)
 
-      // Same payload - no change
-      expect(cyre.hasChanged('change-detection', {initial: 'value'})).toBe(
-        false
-      )
+      // First payload executes
+      expect(
+        (await cyre.call('change-detection', {initial: 'value'})).ok
+      ).toBe(true)
+
+      // Same payload - no change, skipped
+      const same = await cyre.call('change-detection', {initial: 'value'})
+      expect(same.ok).toBe(false)
+      expect(same.status).toBe('skipped')
 
       // Different payload - has change
-      expect(cyre.hasChanged('change-detection', {initial: 'different'})).toBe(
-        true
-      )
+      expect(
+        (await cyre.call('change-detection', {initial: 'different'})).ok
+      ).toBe(true)
 
       // Complex object comparison
       expect(
-        cyre.hasChanged('change-detection', {
-          initial: 'value',
-          extra: 'field'
-        })
+        (
+          await cyre.call('change-detection', {
+            initial: 'value',
+            extra: 'field'
+          })
+        ).ok
       ).toBe(true)
+      expect(handler).toHaveBeenCalledTimes(3)
     })
   })
 
   describe('System Metrics and Monitoring', () => {
     it('should provide comprehensive system metrics', () => {
       // Create some channels to generate metrics
-      cyre.action({id: 'metric-test-1'})
-      cyre.action({id: 'metric-test-2', throttle: 1000})
-      cyre.action({id: 'metric-test-3', debounce: 500})
+      cyre.channel({id: 'metric-test-1'})
+      cyre.channel({id: 'metric-test-2', throttle: 1000})
+      cyre.channel({id: 'metric-test-3', debounce: 500})
 
-      const metrics = cyre.getMetrics()
+      const metrics = control.metrics()
 
       expect(metrics).toHaveProperty('system')
       expect(metrics).toHaveProperty('stores')
@@ -507,14 +539,14 @@ describe('Cyre Expert Level Features', () => {
     it('should track channel-specific metrics', async () => {
       const handler = vi.fn()
 
-      cyre.action({id: 'tracked-channel'})
+      cyre.channel({id: 'tracked-channel'})
       cyre.on('tracked-channel', handler)
 
       // Make some calls to generate metrics
       await cyre.call('tracked-channel', 'test1')
       await cyre.call('tracked-channel', 'test2')
 
-      const channelMetrics = cyre.getMetrics('tracked-channel')
+      const channelMetrics = control.metrics('tracked-channel')
 
       expect(channelMetrics).toHaveProperty('channelId', 'tracked-channel')
       expect(channelMetrics).toHaveProperty('executionCount')
@@ -522,14 +554,14 @@ describe('Cyre Expert Level Features', () => {
     })
 
     it('should monitor system health', () => {
-      const status = cyre.status()
+      const status = control.metrics().available
       expect(typeof status).toBe('boolean')
 
       // Lock and unlock to test system control
-      const lockResult = cyre.lock()
+      const lockResult = control.lock()
       expect(lockResult.ok).toBe(true)
 
-      const unlockResult = cyre.unlock()
+      const unlockResult = control.unlock()
       expect(unlockResult.ok).toBe(true)
     })
   })
@@ -539,10 +571,10 @@ describe('Cyre Expert Level Features', () => {
       const workflowState: string[] = []
 
       // Setup workflow steps
-      cyre.action({id: 'validate'})
-      cyre.action({id: 'transform'})
-      cyre.action({id: 'store'})
-      cyre.action({id: 'notify'})
+      cyre.channel({id: 'validate'})
+      cyre.channel({id: 'transform'})
+      cyre.channel({id: 'store'})
+      cyre.channel({id: 'notify'})
 
       cyre.on('validate', async (data: any) => {
         workflowState.push('validated')
@@ -595,9 +627,9 @@ describe('Cyre Expert Level Features', () => {
     it('should handle conditional workflow branching', async () => {
       const processedItems: string[] = []
 
-      cyre.action({id: 'router'})
-      cyre.action({id: 'premium-handler'})
-      cyre.action({id: 'standard-handler'})
+      cyre.channel({id: 'router'})
+      cyre.channel({id: 'premium-handler'})
+      cyre.channel({id: 'standard-handler'})
 
       cyre.on('router', async (data: any) => {
         const targetHandler =
@@ -635,7 +667,7 @@ describe('Cyre Expert Level Features', () => {
         return 'success-after-retries'
       })
 
-      cyre.action({id: 'flaky-service'})
+      cyre.channel({id: 'flaky-service'})
       cyre.on('flaky-service', flakyHandler)
 
       // Multiple attempts should eventually succeed
@@ -654,7 +686,7 @@ describe('Cyre Expert Level Features', () => {
       const channels = Array.from({length: 50}, (_, i) => `stress-channel-${i}`)
 
       channels.forEach(channelId => {
-        cyre.action({id: channelId})
+        cyre.channel({id: channelId})
         cyre.on(channelId, (data: any) => `processed-${data}`)
       })
 
@@ -669,13 +701,19 @@ describe('Cyre Expert Level Features', () => {
       expect(results.every(r => r.ok)).toBe(true)
 
       // System should still be operational
-      const metrics = cyre.getMetrics()
+      const metrics = control.metrics()
       expect(metrics.available).toBe(true)
     })
   })
 
   describe('Advanced Configuration Patterns', () => {
     it('should handle complex action configurations', () => {
+      const api = cyre.branch('api')
+      const auth = api && api.branch('auth')
+      const login = auth && auth.branch('login')
+      expect(login).toBeTruthy()
+      if (!login) return
+
       const complexConfig = {
         id: 'complex-action',
         name: 'Complex Action Handler',
@@ -683,40 +721,41 @@ describe('Cyre Expert Level Features', () => {
         version: '1.2.3',
         tags: ['critical', 'user-facing', 'api'],
         group: 'authentication',
-        path: 'api/auth/login',
 
         // Protection stack
-        required: true,
         throttle: 1000,
-        detectChanges: true,
 
         // Execution strategy
         dispatch: 'sequential' as const,
         errorStrategy: 'fail-fast' as const,
         collectResults: 'all' as const,
-        dispatchTimeout: 5000,
+        timeout: 5000,
 
         // Processing pipeline
-        condition: (payload: any) => !!payload.username,
-        selector: (payload: any) => ({
-          username: payload.username,
-          timestamp: Date.now()
-        }),
-        transform: (payload: any) => ({
-          ...payload,
-          normalized: payload.username.toLowerCase()
-        }),
+        pipe: [
+          required(),
+          distinct(),
+          when((payload: any) => !!payload.username),
+          select((payload: any) => ({
+            username: payload.username,
+            timestamp: Date.now()
+          })),
+          map((payload: any) => ({
+            ...payload,
+            normalized: payload.username.toLowerCase()
+          }))
+        ],
 
         // Metadata
         priority: {level: 'high' as const},
         payload: {default: 'configuration'}
       }
 
-      const result = cyre.action(complexConfig)
+      const result = login.channel(complexConfig)
       expect(result.ok).toBe(true)
 
-      // Verify the action was registered - should return payload state, not channel config
-      const channelPayload = cyre.get('complex-action')
+      // Verify the channel was registered - should return payload state, not channel config
+      const channelPayload = login.get('complex-action')
       expect(channelPayload).toBeTruthy()
     })
 
@@ -728,7 +767,7 @@ describe('Cyre Expert Level Features', () => {
         debounce: 500 // Can't have both throttle and debounce
       }
 
-      const result = cyre.action(conflictingConfig)
+      const result = cyre.channel(conflictingConfig)
       expect(result.ok).toBe(false)
       expect(result.message).toContain(
         'throttle and debounce cannot both be active'
@@ -745,7 +784,7 @@ describe('Cyre Expert Level Features', () => {
         const channelId = `rapid-${i}`
         channelIds.push(channelId)
 
-        const result = cyre.action({id: channelId, payload: {test: i}})
+        const result = cyre.channel({id: channelId, payload: {test: i}})
         expect(result.ok).toBe(true)
       }
 
@@ -779,7 +818,7 @@ describe('Cyre Expert Level Features', () => {
       }
 
       const handler = vi.fn()
-      cyre.action({id: 'memory-test'})
+      cyre.channel({id: 'memory-test'})
       cyre.on('memory-test', handler)
 
       // Make multiple calls with large payloads

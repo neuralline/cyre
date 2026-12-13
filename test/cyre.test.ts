@@ -3,60 +3,71 @@ import {
   describe,
   it,
   expect,
+  beforeAll,
+  afterAll,
   beforeEach,
   afterEach,
-  vi,
-  beforeAll
+  vi
 } from 'vitest'
-import {cyre} from '../src/index'
-import type {CyreResponse, ActionPayload} from '../src/types/core'
+import {Cyre, cyre, distinct, map, schema, when} from '../src/index'
+import type {CyreControl} from '../src/index'
 
 describe('Cyre Core Functionality', () => {
-  beforeAll(async () => {
-    // Initialize cyre system before all tests
-    await cyre.init()
+  let control: CyreControl
+
+  beforeAll(() => {
+    const init = Cyre.init()
+    control = init.control!
   })
 
-  beforeEach(async () => {
-    // Clear system state and re-initialize before each test
-    cyre.clear()
-    await cyre.init()
+  beforeEach(() => {
+    control.reset()
   })
 
   afterEach(() => {
-    // Clean up any timers or pending operations
     vi.clearAllTimers()
-    cyre.clear()
+    control.reset()
+  })
+
+  afterAll(async () => {
+    await control.shutdown()
   })
 
   describe('System Initialization', () => {
     it('should initialize successfully', async () => {
-      cyre.clear()
-      const result = await cyre.init()
+      await control.shutdown()
+      const result = Cyre.init()
+      control = result.control!
 
       expect(result.ok).toBe(true)
       expect(result.message).toContain('online')
-      expect(result.payload).toBeTypeOf('number')
+      expect(result.cyre).toBe(cyre)
+      expect(result.control).toBeDefined()
     })
 
     it('should handle double initialization gracefully', async () => {
-      const result1 = await cyre.init()
-      const result2 = await cyre.init()
+      await control.shutdown()
+      const result1 = Cyre.init()
+      control = result1.control!
+      const result2 = Cyre.init()
 
       expect(result1.ok).toBe(true)
-      expect(result2.ok).toBe(true)
+      expect(result1.control).toBeDefined()
+      expect(result2.ok).toBe(false)
+      expect(result2.control).toBeUndefined()
+      expect(result2.cyre).toBe(cyre)
     })
   })
 
   describe('Action Registration', () => {
     it('should register a simple action', async () => {
-      const result = cyre.action({
+      const result = cyre.channel({
         id: 'test-action',
         payload: {message: 'hello'}
       })
 
       expect(result.ok).toBe(true)
-      expect(result.message).toContain('Action')
+      expect(result.message).toContain('registered')
     })
 
     it('should register multiple actions', () => {
@@ -65,27 +76,27 @@ describe('Cyre Core Functionality', () => {
         {id: 'action-2', payload: 'data2'}
       ]
 
-      const result = cyre.action(actions)
+      const result = cyre.channel(actions)
 
       expect(result.ok).toBe(true)
       expect(result.message).toContain('2/2')
     })
 
     it('should reject action without ID', async () => {
-      const result = cyre.action({
+      const result = cyre.channel({
         payload: 'test'
       } as any)
 
       expect(result.ok).toBe(false)
-      expect(result.message).toContain('Channel creation failed')
+      expect(result.message).toContain('Channel id is required')
     })
 
     it('should handle action with protections', async () => {
-      const result = cyre.action({
+      const result = cyre.channel({
         id: 'protected-action',
         throttle: 1000,
         debounce: 500,
-        detectChanges: true,
+        pipe: [distinct()],
         payload: {count: 0}
       })
 
@@ -104,7 +115,7 @@ describe('Cyre Core Functionality', () => {
 
   describe('Handler Subscription', () => {
     beforeEach(() => {
-      cyre.action({
+      cyre.channel({
         id: 'test-channel',
         payload: {value: 42}
       })
@@ -176,7 +187,7 @@ describe('Cyre Core Functionality', () => {
 
     beforeEach(() => {
       mockHandler = vi.fn()
-      cyre.action({id: 'test-channel'})
+      cyre.channel({id: 'test-channel'})
       cyre.on('test-channel', mockHandler)
     })
 
@@ -223,7 +234,7 @@ describe('Cyre Core Functionality', () => {
     describe('Throttling', () => {
       beforeEach(() => {
         vi.useFakeTimers()
-        cyre.action({
+        cyre.channel({
           id: 'throttled-action',
           throttle: 1000
         })
@@ -256,7 +267,7 @@ describe('Cyre Core Functionality', () => {
     describe('Debouncing', () => {
       beforeEach(() => {
         vi.useFakeTimers()
-        cyre.action({
+        cyre.channel({
           id: 'debounced-action',
           debounce: 500
         })
@@ -294,9 +305,9 @@ describe('Cyre Core Functionality', () => {
 
       beforeEach(() => {
         mockHandler = vi.fn()
-        cyre.action({
+        cyre.channel({
           id: 'change-detect-action',
-          detectChanges: true
+          pipe: [distinct()]
         })
         cyre.on('change-detect-action', mockHandler)
       })
@@ -323,11 +334,11 @@ describe('Cyre Core Functionality', () => {
 
   describe('Payload State Management', () => {
     beforeEach(async () => {
-      const result = cyre.action({
+      const result = cyre.channel({
         id: 'state-action',
         payload: {initial: 'value'}
       })
-      // Only proceed if action was registered successfully
+      // Only proceed if channel was registered successfully
       expect(result.ok).toBe(true)
     })
 
@@ -338,14 +349,13 @@ describe('Cyre Core Functionality', () => {
       expect(payload.req).toEqual({initial: 'value'})
     })
 
-    it('should detect payload changes', async () => {
-      const hasChanged = cyre.hasChanged('state-action', {new: 'value'})
-      expect(hasChanged).toBe(true)
+    it('should read current value via value()', () => {
+      expect(cyre.value('state-action')).toEqual({initial: 'value'})
     })
 
-    it('should detect no changes', async () => {
-      const hasChanged = cyre.hasChanged('state-action', {initial: 'value'})
-      expect(hasChanged).toBe(false)
+    it('should check channel existence via has()', () => {
+      expect(cyre.has('state-action')).toBe(true)
+      expect(cyre.has('missing-action')).toBe(false)
     })
 
     it('should get previous payload after update', async () => {
@@ -353,44 +363,43 @@ describe('Cyre Core Functionality', () => {
 
       await cyre.call('state-action', {new: 'payload'})
 
-      // Previous payload might not be immediately available
-      // Let's test for the current payload structure instead
       const current = cyre.get('state-action')
       expect(current).toHaveProperty('req')
       expect(current.req).toEqual({new: 'payload'})
+      expect(current.prevReq).toEqual({initial: 'value'})
     })
   })
 
   describe('System Control', () => {
     it('should lock and unlock system', () => {
-      const lockResult = cyre.lock()
+      const lockResult = control.lock()
       expect(lockResult.ok).toBe(true)
-      expect(lockResult.message).toContain('locked')
+      expect(lockResult.message.toLowerCase()).toContain('locked')
 
-      const unlockResult = cyre.unlock()
+      const unlockResult = control.unlock()
       expect(unlockResult.ok).toBe(true)
-      expect(unlockResult.message).toContain('unlocked')
+      expect(unlockResult.message.toLowerCase()).toContain('unlocked')
     })
 
     it('should pause and resume operations', () => {
-      cyre.action({id: 'pausable-action'})
+      cyre.channel({id: 'pausable-action'})
 
-      cyre.pause('pausable-action')
-      cyre.resume('pausable-action')
+      control.pause('pausable-action')
+      control.resume('pausable-action')
 
       // Should not throw errors
       expect(true).toBe(true)
     })
 
     it('should get system status', () => {
-      const status = cyre.status()
+      const status = control.metrics().available
       expect(typeof status).toBe('boolean')
     })
   })
 
   describe('Action Cleanup', () => {
     it('should forget individual action', async () => {
-      cyre.action({id: 'forgettable-action'})
+      cyre.channel({id: 'forgettable-action'})
       const result = cyre.forget('forgettable-action')
 
       expect(result).toBe(true)
@@ -405,10 +414,10 @@ describe('Cyre Core Functionality', () => {
     })
 
     it('should clear all actions', () => {
-      cyre.action({id: 'action-1'})
-      cyre.action({id: 'action-2'})
+      cyre.channel({id: 'action-1'})
+      cyre.channel({id: 'action-2'})
 
-      cyre.clear()
+      control.reset()
 
       expect(cyre.get('action-1')).toBeUndefined()
       expect(cyre.get('action-2')).toBeUndefined()
@@ -417,7 +426,7 @@ describe('Cyre Core Functionality', () => {
 
   describe('Metrics and Monitoring', () => {
     it('should get system metrics', () => {
-      const metrics = cyre.getMetrics()
+      const metrics = control.metrics()
 
       expect(metrics).toHaveProperty('available', true)
       expect(metrics).toHaveProperty('system')
@@ -425,9 +434,9 @@ describe('Cyre Core Functionality', () => {
     })
 
     it('should get channel-specific metrics', async () => {
-      cyre.action({id: 'metrics-test'})
+      cyre.channel({id: 'metrics-test'})
 
-      const metrics = cyre.getMetrics('metrics-test')
+      const metrics = control.metrics('metrics-test')
 
       // Channel exists, so metrics should be available
       expect(metrics).toHaveProperty('channelId', 'metrics-test')
@@ -435,7 +444,7 @@ describe('Cyre Core Functionality', () => {
     })
 
     it('should handle metrics for non-existent channel', () => {
-      const metrics = cyre.getMetrics('non-existent')
+      const metrics = control.metrics('non-existent')
 
       expect(metrics).toHaveProperty('available', false)
       expect(metrics).toHaveProperty('error')
@@ -446,14 +455,14 @@ describe('Cyre Core Functionality', () => {
       const handlerB = vi.fn()
       const handlerC = vi.fn()
 
-      cyre.action({id: 'channel-a'})
-      cyre.action({id: 'channel-b'})
+      cyre.channel({id: 'channel-a'})
+      cyre.channel({id: 'channel-b'})
       cyre.on('channel-a', handlerA)
       cyre.on('channel-a', handlerB)
       cyre.on('channel-b', handlerC)
       cyre.on('orphan-channel', vi.fn())
 
-      const metrics = cyre.getMetrics()
+      const metrics = control.metrics()
 
       expect(metrics.stores.channels).toBe(2)
       expect(metrics.stores.subscribedChannels).toBe(3)
@@ -471,9 +480,9 @@ describe('Cyre Core Functionality', () => {
         const mockValidator = vi.fn().mockReturnValue({ok: true, data: 'valid'})
         const mockHandler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'schema-action',
-          schema: mockValidator
+          pipe: [schema(mockValidator)]
         })
         cyre.on('schema-action', mockHandler)
 
@@ -490,9 +499,9 @@ describe('Cyre Core Functionality', () => {
         })
         const mockHandler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'schema-action',
-          schema: mockValidator
+          pipe: [schema(mockValidator)]
         })
         cyre.on('schema-action', mockHandler)
 
@@ -507,9 +516,9 @@ describe('Cyre Core Functionality', () => {
       it('should execute only when condition is met', async () => {
         const mockHandler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'conditional-action',
-          condition: (payload: any) => payload.execute === true
+          pipe: [when((payload: any) => payload.execute === true)]
         })
         cyre.on('conditional-action', mockHandler)
 
@@ -527,9 +536,9 @@ describe('Cyre Core Functionality', () => {
       it('should transform payload before execution', async () => {
         const mockHandler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'transform-action',
-          transform: (payload: any) => ({...payload, transformed: true})
+          pipe: [map((payload: any) => ({...payload, transformed: true}))]
         })
         cyre.on('transform-action', mockHandler)
 
@@ -547,7 +556,7 @@ describe('Cyre Core Functionality', () => {
         const handler1 = vi.fn().mockReturnValue('result1')
         const handler2 = vi.fn().mockReturnValue('result2')
 
-        cyre.action({
+        cyre.channel({
           id: 'multi-handler',
           dispatch: 'parallel'
         })
@@ -572,7 +581,7 @@ describe('Cyre Core Functionality', () => {
           return 'result2'
         })
 
-        cyre.action({
+        cyre.channel({
           id: 'sequential-handler',
           dispatch: 'sequential'
         })
@@ -597,7 +606,7 @@ describe('Cyre Core Functionality', () => {
     })
 
     it('should handle action registration errors', () => {
-      const result = cyre.action({
+      const result = cyre.channel({
         id: '',
         payload: 'test'
       })
@@ -619,7 +628,7 @@ describe('Cyre Core Functionality', () => {
         return `async-${payload.value}`
       })
 
-      cyre.action({id: 'async-action'})
+      cyre.channel({id: 'async-action'})
       cyre.on('async-action', asyncHandler)
 
       const result = await cyre.call('async-action', {value: 'test'})
@@ -633,7 +642,7 @@ describe('Cyre Core Functionality', () => {
         throw new Error('Async error')
       })
 
-      cyre.action({id: 'reject-action'})
+      cyre.channel({id: 'reject-action'})
       cyre.on('reject-action', rejectingHandler)
 
       const result = await cyre.call('reject-action')
@@ -646,7 +655,7 @@ describe('Cyre Core Functionality', () => {
   describe('Edge Cases', () => {
     it('should handle undefined payload', async () => {
       const handler = vi.fn()
-      cyre.action({id: 'undefined-test'})
+      cyre.channel({id: 'undefined-test'})
       cyre.on('undefined-test', handler)
 
       const result = await cyre.call('undefined-test', undefined)
@@ -657,7 +666,7 @@ describe('Cyre Core Functionality', () => {
 
     it('should handle null payload', async () => {
       const handler = vi.fn()
-      cyre.action({id: 'null-test'})
+      cyre.channel({id: 'null-test'})
       cyre.on('null-test', handler)
 
       const result = await cyre.call('null-test', null)
@@ -677,7 +686,7 @@ describe('Cyre Core Functionality', () => {
       }
 
       const handler = vi.fn()
-      cyre.action({id: 'complex-test'})
+      cyre.channel({id: 'complex-test'})
       cyre.on('complex-test', handler)
 
       const result = await cyre.call('complex-test', complexPayload)

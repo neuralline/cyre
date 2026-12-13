@@ -1,7 +1,7 @@
 // demo/buffer-strategy-test.ts
 // Simple test to verify buffer strategies work correctly
 
-import {cyre} from '../src/index'
+import {cyre} from '../src/compat/v4'
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 

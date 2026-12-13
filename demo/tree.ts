@@ -1,7 +1,7 @@
 // demo/tree.ts
 // Demonstration of path system for hierarchical data structures
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 /*
 

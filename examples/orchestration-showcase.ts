@@ -2,7 +2,7 @@
 // Comprehensive showcase of orchestration integration with Cyre
 // Run with: npx ts-node orchestration-showcase.ts
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import type {OrchestrationConfig} from '../src/types/orchestration'
 
 /*

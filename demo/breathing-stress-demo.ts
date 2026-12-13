@@ -32,7 +32,7 @@
 // (rather than only the public cyre.* API) follows the same pattern as
 // speed-test-demo.ts reaching into src/schema/cyre-schema.ts.
 
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 import {metricsState} from '../src/context/metrics-state'
 import {BREATHING} from '../src/config/cyre-config'
 // Note: cyre-config.ts also exports a PROTECTION.SYSTEM block (cpu/memory/

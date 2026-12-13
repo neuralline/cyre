@@ -23,7 +23,7 @@
 // Every check below self-reports what actually happened against whatever
 // build you run it on - read the ✅/❌/ℹ️ lines to get the real answer rather
 // than trusting this comment block.
-import {cyre, log, useBranch} from '../src'
+import {cyre, log, useBranch} from '../src/compat/v4'
 import {pathPlugin} from '../src/schema/path-plugin'
 import {pathEngine} from '../src/schema/path-engine'
 

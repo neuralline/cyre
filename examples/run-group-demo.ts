@@ -18,7 +18,7 @@ if (typeof crypto === 'undefined') {
 // import { runComprehensiveDemo } from './comprehensive-group-demo'
 
 // For this example, we'll inline a simplified version that works with Node.js
-import {cyre, schema} from '../src/' // Adjust path as needed
+import {cyre, schema} from '../src/compat/v4' // Adjust path as needed
 
 async function nodeGroupDemo() {
   console.log('\n🚀 Starting Cyre Group System Demo in Node.js...\n')

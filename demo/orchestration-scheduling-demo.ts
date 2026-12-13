@@ -23,7 +23,7 @@
 // its own `interval`. Every ✅/❌/ℹ️ line below self-reports what actually
 // happened rather than asserting that ahead of time, same as the rest of
 // this project's demos.
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 

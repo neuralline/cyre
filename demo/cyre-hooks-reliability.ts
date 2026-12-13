@@ -1,7 +1,7 @@
 // demo/cyre-hooks-reliability.ts
 // Fixed testing using core Cyre and simple branch isolation tests
 
-import {cyre, useBranch} from 'cyre'
+import {cyre, useBranch} from 'cyre/compat'
 
 // ============================================================================
 // FUNCTIONAL TEST UTILITIES (Same as before)

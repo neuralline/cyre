@@ -21,7 +21,7 @@
 // sources disagree - section 3 below is written to self-report which one is
 // true on whatever build you actually run it against, rather than asserting
 // either way.
-import {cyre, useCyre, log} from '../src'
+import {cyre, useCyre, log} from '../src/compat/v4'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 

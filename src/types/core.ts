@@ -47,10 +47,39 @@ export interface TalentResult {
   }
 }
 
+/**
+ * What actually happened to a call. `ok` alone cannot say: a call skipped
+ * by `condition`, a throttled call and a handler that threw are all
+ * ok: false, and a call that was only scheduled is ok: true.
+ *
+ * - executed:  handlers ran and at least one succeeded
+ * - failed:    handlers ran and failed, validation failed, or no subscriber
+ * - skipped:   deliberately not run (condition not met, no change detected,
+ *              repeat: 0)
+ * - throttled: rejected by the throttle window
+ * - scheduled: armed on the timeline (delay/interval/repeat); runs later
+ * - rejected:  refused before reaching the channel (unknown id, blocked
+ *              channel, system recuperating/locked/not initialized)
+ * - cancelled: its debounce/buffer window was dropped (forget/clear), or
+ *              the call's AbortSignal fired
+ * - queued:    (v5 status reported in metadata only) waited for a
+ *              concurrency slot before running
+ */
+export type CallStatus =
+  | 'executed'
+  | 'failed'
+  | 'skipped'
+  | 'throttled'
+  | 'scheduled'
+  | 'rejected'
+  | 'cancelled'
+  | 'queued'
+
 export interface CyreResponse<T = any> {
   ok: boolean
   payload: T
   message: string
+  status?: CallStatus
   error?: boolean | string
   timestamp?: number
   metadata?: {
@@ -196,7 +225,38 @@ export interface IO {
   /** Maximum wait time for debounce */
   maxWait?: number
   /** Only execute if payload has changed from previous execution */
-  detectChanges?: boolean
+  /** true: skip the call when the payload deep-equals the previous one.
+   *  A function `(previous, next) => boolean` decides it yourself - return
+   *  true when the payload HAS changed and the call should run. */
+  detectChanges?: boolean | ((previous: any, next: any) => boolean)
+  /** false: never treat this channel's handler return value as an
+   *  IntraLink `{id, payload}` chain signal - for handlers that return
+   *  domain data of that shape. Default true. */
+  intraLink?: boolean | 'explicit'
+  /** v5 declared chain: after a successful execution, call the next
+   *  channel with the result. A handler's own link() return overrides it.
+   *   'next/id'                          always
+   *   result => 'next/id' | undefined    routed by the result (undefined: no chain)
+   *   result => link(id, payload)        routed and reshaped
+   *   {to: 'next/id' | fn, map: fn}      routed, and sends map(result) */
+  link?: LinkTarget | {to: LinkTarget; map?: (result: any) => any}
+  /** v5: ordered data pipeline - operators run in the order written.
+   *  See schema/talent-definitions.ts (schema, required, when, select,
+   *  map, distinct, tap). */
+  pipe?: Operator[]
+  /** v5: re-run a failed execution (handler threw or timed out) */
+  retry?: RetryConfig
+  /** v5: at most `limit` executions of this channel at once; extra
+   *  calls wait in a queue of up to `queue` (default 0 = reject) */
+  concurrency?: number | ConcurrencyConfig
+  /** v5: per-execution time limit in ms (alias of dispatchTimeout) */
+  timeout?: number
+  /** v5 held channel: called once, on the first call that finds no
+   *  handler; it registers the handlers (e.g. imports and creates a panel).
+   *  The call that triggered it is dispatched to them afterwards. */
+  load?: () => unknown
+  /** compiled: channel has retry/concurrency handling */
+  _hasExtras?: boolean
   /** Store req/res payload in payload-state so cyre.get()/getPrevious()/
    *  getHistory() can see it. Default true. Set false to pass the payload
    *  straight through to the handler without keeping a reference to it -
@@ -700,4 +760,164 @@ export interface BufferOptions {
   window: number
   strategy?: 'overwrite' | 'append' | 'ignore'
   maxSize?: number
+}
+
+
+/*
+
+      C.Y.R.E - V.5 - T.Y.P.E.S
+
+      Public handle, control handle, operators and init result.
+      See docs/v5-rfc.md.
+
+*/
+
+/** Where a declared link goes: a channel id, or a function of the result */
+export type LinkTarget =
+  | string
+  | ((result: any) => string | import('../components/cyre-dispatch').LinkSignal | undefined | null | false)
+
+/** Returned by an operator to stop the call with status 'skipped' */
+export type SkipSignal = typeof import('../schema/talent-definitions').SKIP
+/** Returned by an operator to stop the call with status 'failed' */
+export type FailSignal = typeof import('../schema/talent-definitions').FAIL
+
+/**
+ * A pipe operator: synchronous, returns the next payload (any value,
+ * undefined included), SKIP or FAIL. The channel record is passed for
+ * operators that need channel state (distinct reads the previous payload).
+ */
+export type Operator = (payload: any, channel: IO) => any
+
+export interface RetryConfig {
+  attempts: number
+  /** ms between attempts, or a function of the attempt number (1-based) */
+  backoff?: number | ((attempt: number) => number)
+}
+
+export interface ConcurrencyConfig {
+  limit: number
+  /** how many calls may wait for a slot; 0 rejects at the limit */
+  queue?: number
+}
+
+export interface CallOptions {
+  /** abort a pending call; resolves with status 'cancelled' */
+  signal?: AbortSignal
+  /** resolve with status 'failed' if the call takes longer (ms) */
+  timeout?: number
+}
+
+/** v5 channel config: IO without the v4 talent fields */
+export type ChannelConfig<P = any> = Omit<
+  IO,
+  | 'schema'
+  | 'required'
+  | 'condition'
+  | 'selector'
+  | 'transform'
+  | 'detectChanges'
+  | 'dispatchTimeout'
+  | 'payload'
+> & {payload?: P}
+
+export interface RegisterResult {
+  ok: boolean
+  message: string
+  payload?: any
+}
+
+export interface LockOptions {
+  /** also lock every existing sub-branch */
+  deep?: boolean
+  /** also refuse new on() handlers (default: on() stays open) */
+  strict?: boolean
+}
+
+export interface BranchOptions {
+  /** held branch: called once, on the first call to an id under the
+   *  branch that is not registered yet. It registers the branch's
+   *  channels and handlers; the call is then taken. */
+  load?: () => unknown
+  /** lock the branch (soft) once load() finished. Default true */
+  lockAfterLoad?: boolean
+}
+
+export interface CyrePublic {
+  /** register (or update) one or more channels on this node */
+  channel: (config: ChannelConfig | ChannelConfig[]) => RegisterResult
+  on: (id: string, handler: EventHandler) => SubscriptionResponse
+  call: <T = any>(
+    id: string,
+    payload?: ActionPayload,
+    options?: CallOptions
+  ) => Promise<CyreResponse<T>>
+  get: (id: string) => any
+  /** is the channel registered? (local id, or an absolute path) */
+  has: (id: string) => boolean
+  value: <T = ActionPayload>(id: string) => T | undefined
+  history: (id: string) => ActionPayload[]
+  /** remove a channel on this node; blocked once the node is locked */
+  forget: (id: string) => boolean
+  /** create a child branch of this node (held, with options.load) */
+  branch: (id: string, options?: BranchOptions) => CyreBranch | false
+  /** lock this node: no new channels, forgets or branches; on() stays
+   *  open unless {strict: true} */
+  lock: (options?: LockOptions) => RegisterResult
+  /** pause / resume a timer of this node or one of its sub-branches */
+  pause: (id: string) => boolean
+  resume: (id: string) => boolean
+  isLocked: () => boolean
+  metrics: (id?: string) => any
+}
+
+export interface CyreBranch extends CyrePublic {
+  id: string
+  path: () => string
+  /** remove this branch, its channels and its sub-branches */
+  destroy: () => boolean
+  /** run a held branch's loader now (prefetch); resolves when done */
+  load: () => Promise<{ok: boolean; error?: string}>
+  /** a held branch whose loader has finished, or a branch without one */
+  isLoaded: () => boolean
+}
+
+export interface ShutdownOptions {
+  /** end the host process after teardown (Node only). Default false */
+  exit?: boolean
+  code?: number
+}
+
+export interface CyreControl {
+  /** no path: lock everything (strict). With a path: lock that node */
+  lock: (path?: string, options?: LockOptions) => RegisterResult
+  unlock: (path?: string) => RegisterResult
+  /** reset payloads to their defaults (one channel, or all). Open
+   *  debounce/buffer windows are cancelled unless {keepWindows: true} */
+  clear: (id?: string, options?: {keepWindows?: boolean}) => {ok: boolean; cleared: number}
+  /** remove every channel, handler, branch, timer and lock */
+  reset: () => {ok: boolean; removed: number}
+  shutdown: (options?: ShutdownOptions) => Promise<{ok: boolean}>
+  /** remove any channel, ignoring locks */
+  forget: (id: string) => boolean
+  pause: (id?: string) => void
+  resume: (id?: string) => void
+  configure: (settings: Record<string, any>) => {ok: boolean; message: string}
+  onError: (handler: (event: any) => void) => () => void
+  intercept: (hooks: InterceptHooks) => () => void
+  metrics: (id?: string) => any
+  logLevel: (level: number) => void
+}
+
+export interface InterceptHooks {
+  /** return false (or a CyreResponse) to stop the call */
+  before?: (id: string, payload: ActionPayload) => boolean | CyreResponse | void
+  after?: (id: string, payload: ActionPayload, response: CyreResponse) => void
+}
+
+export interface InitResult {
+  ok: boolean
+  message: string
+  cyre: CyrePublic
+  control?: CyreControl
 }

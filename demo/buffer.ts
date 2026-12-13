@@ -1,5 +1,5 @@
 // demo/high-freq-test.ts
-import {cyre} from '../src/app'
+import {cyre} from '../src/compat/v4'
 
 interface HighFreqMetrics {
   name: string

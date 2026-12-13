@@ -9,7 +9,7 @@ import {
   merge,
   operators
 } from '../src/stream'
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 /*
 

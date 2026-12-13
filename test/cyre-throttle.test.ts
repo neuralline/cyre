@@ -1,36 +1,31 @@
 // test/cyre-throttle.test.ts
+import {describe, it, expect, beforeEach, afterEach, vi} from 'vitest'
 import {
-  describe,
-  it,
-  expect,
-  beforeEach,
-  afterEach,
-  vi,
-  beforeAll
-} from 'vitest'
-import {cyre} from '../src/index'
+  Cyre,
+  cyre,
+  required,
+  distinct,
+  type CyreControl
+} from '../src/index'
 
 describe('Cyre Throttle Protection', () => {
-  beforeAll(async () => {
-    await cyre.init()
-  })
+  let control: CyreControl
 
-  beforeEach(async () => {
+  beforeEach(() => {
     vi.useFakeTimers()
-    cyre.clear()
-    await cyre.init()
+    control = Cyre.init().control!
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await control.shutdown()
     vi.useRealTimers()
-    cyre.clear()
   })
 
   describe('Basic Throttle Behavior', () => {
     it('should allow first call and throttle subsequent calls', async () => {
       const handler = vi.fn((data: any) => `processed-${data}`)
 
-      cyre.action({
+      cyre.channel({
         id: 'throttled-action',
         throttle: 1000
       })
@@ -59,7 +54,7 @@ describe('Cyre Throttle Protection', () => {
     it('should allow calls after throttle period expires', async () => {
       const handler = vi.fn((data: any) => `processed-${data}`)
 
-      cyre.action({
+      cyre.channel({
         id: 'throttle-expire',
         throttle: 500
       })
@@ -87,7 +82,7 @@ describe('Cyre Throttle Protection', () => {
     it('should calculate remaining throttle time accurately', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'throttle-timing',
         throttle: 2000
       })
@@ -110,7 +105,7 @@ describe('Cyre Throttle Protection', () => {
     it('should handle zero throttle value (disables throttling)', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'zero-throttle',
         throttle: 0
       })
@@ -128,7 +123,7 @@ describe('Cyre Throttle Protection', () => {
     })
 
     it('should reject negative throttle values', () => {
-      const result = cyre.action({
+      const result = cyre.channel({
         id: 'negative-throttle',
         throttle: -100
       })
@@ -140,7 +135,7 @@ describe('Cyre Throttle Protection', () => {
     it('should handle very small throttle values', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'small-throttle',
         throttle: 1
       })
@@ -164,7 +159,7 @@ describe('Cyre Throttle Protection', () => {
     it('throttles a synchronous burst of un-awaited calls down to exactly one execution', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'high-freq-throttle',
         throttle: 100
       })
@@ -204,7 +199,7 @@ describe('Cyre Throttle Protection', () => {
     it('should maintain throttle state across different payloads', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'payload-throttle',
         throttle: 1000
       })
@@ -228,10 +223,10 @@ describe('Cyre Throttle Protection', () => {
     it('should work with required validation', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'throttle-required',
         throttle: 500,
-        required: true
+        pipe: [required()]
       })
       cyre.on('throttle-required', handler)
 
@@ -255,10 +250,10 @@ describe('Cyre Throttle Protection', () => {
     it('should work with detectChanges', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'throttle-changes',
         throttle: 500,
-        detectChanges: true,
+        pipe: [distinct()],
         payload: {initial: 'value'}
       })
       cyre.on('throttle-changes', handler)
@@ -276,7 +271,7 @@ describe('Cyre Throttle Protection', () => {
     })
 
     it('should not combine with debounce', () => {
-      const result = cyre.action({
+      const result = cyre.channel({
         id: 'throttle-debounce-conflict',
         throttle: 1000,
         debounce: 500
@@ -300,7 +295,7 @@ describe('Cyre Throttle Protection', () => {
         return 'success'
       })
 
-      cyre.action({
+      cyre.channel({
         id: 'error-throttle',
         throttle: 1000
       })
@@ -341,7 +336,7 @@ describe('Cyre Throttle Protection', () => {
     it('should handle channel removal gracefully', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'removable-throttle',
         throttle: 1000
       })
@@ -366,7 +361,7 @@ describe('Cyre Throttle Protection', () => {
     it('should track execution time correctly', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'time-tracking',
         throttle: 1000
       })
@@ -396,7 +391,7 @@ describe('Cyre Throttle Protection', () => {
     it('should reset throttle state after successful execution', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'throttle-reset',
         throttle: 500
       })
@@ -426,7 +421,7 @@ describe('Cyre Throttle Protection', () => {
     it('should update payload state only on successful calls', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'state-throttle',
         throttle: 500,
         payload: {initial: 'state'}
@@ -454,7 +449,7 @@ describe('Cyre Throttle Protection', () => {
     it('should provide useful error messages', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'message-throttle',
         throttle: 1500
       })

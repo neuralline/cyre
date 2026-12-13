@@ -1,7 +1,7 @@
 // examples/quick-hotpath-test.ts
 // Quick performance test for cyre hotpath
 
-import cyre from '../src/index'
+import cyre from '../src/compat/v4'
 
 const quickTest = async () => {
   await cyre.init()

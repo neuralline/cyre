@@ -1,7 +1,7 @@
 // examples/channel-operators-test.ts
 // Comprehensive test suite for channel operators and error handling
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import {schema} from '../src/schema/cyre-schema'
 
 /*

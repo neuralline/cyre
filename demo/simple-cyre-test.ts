@@ -1,7 +1,7 @@
 // demo/simple-cyre-test.ts
 // Concise test for .on handlers + batch registration
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 /*
 

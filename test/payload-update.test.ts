@@ -1,7 +1,17 @@
 // test/payload-update.test.ts
 
-import {describe, it, expect, vi, beforeEach, afterEach} from 'vitest'
-import {cyre} from '../src/app'
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeAll,
+  afterAll,
+  beforeEach,
+  afterEach
+} from 'vitest'
+import {Cyre, cyre} from '../src/index'
+import type {CyreControl} from '../src/index'
 
 /**
  * This test demonstrates key behaviors in CYRE:
@@ -13,16 +23,27 @@ describe('CYRE Payload Update Behavior', () => {
   // Test timeout - we need this longer for intervals
   const TEST_TIMEOUT = 3000
 
+  let control: CyreControl
+
+  beforeAll(() => {
+    const init = Cyre.init()
+    control = init.control!
+  })
+
   beforeEach(() => {
     // Mock process.exit
     vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
 
-    // Initialize cyre
-    cyre.init()
+    control.reset()
   })
 
   afterEach(() => {
     vi.restoreAllMocks()
+    control.reset()
+  })
+
+  afterAll(async () => {
+    await control.shutdown()
   })
 
   it(
@@ -43,8 +64,8 @@ describe('CYRE Payload Update Behavior', () => {
       const testStartTime = Date.now()
       const getElapsedTime = () => Date.now() - testStartTime
 
-      // Setup the action with delay: 0 for immediate execution
-      cyre.action({
+      // Setup the channel with delay: 0 for immediate execution
+      cyre.channel({
         id: ACTION_ID,
         payload: {initial: true},
         interval: INTERVAL,
@@ -130,8 +151,8 @@ describe('CYRE Payload Update Behavior', () => {
       const actions = ['apple-action', 'orange-action', 'lemon-action']
 
       actions.forEach(actionId => {
-        // Register the action with delay: 0 for immediate execution
-        cyre.action({
+        // Register the channel with delay: 0 for immediate execution
+        cyre.channel({
           id: actionId,
           payload: {initial: true},
           interval: INTERVAL,

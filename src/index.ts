@@ -6,7 +6,7 @@
     Reactive event manager
     C.Y.R.E ~/`SAYER`/
     Q0.0U0.0A0.0N0.0T0.0U0.0M0 - I0.0N0.0C0.0E0.0P0.0T0.0I0.0O0.0N0.0S0
-    Version 4.6.0 2025 with Branch System
+    Version 5.0.0 2026 - owned instance (Cyre.init), control plane, pipe operators
 
     Branch System Features:
     - createBranch(parent) for isolated namespaces
@@ -112,101 +112,89 @@ CYRE TODO:
    
       */
 
-// Import the cyre instance and related utilities from app.ts
-import {cyre} from './app'
-import {useGroup} from './hooks/use-group'
+// v5 core entry. Schedule, orchestration, metrics, the schema builder and
+// cloud are subpath exports (cyre/schedule, cyre/orchestration,
+// cyre/metrics, cyre/schema, cyre/cloud).
+import {Cyre, VERSION} from './components/cyre-control'
+import {cyre} from './components/cyre-node'
+import {link, isLink} from './components/cyre-dispatch'
+import {
+  schema,
+  required,
+  when,
+  select,
+  map,
+  tap,
+  distinct,
+  SKIP,
+  FAIL,
+  skip,
+  fail
+} from './schema/talent-definitions'
 import {useCyre} from './hooks/use-cyre'
-import {useCollective} from './hooks/use-collective'
 import {useBranch} from './hooks/use-branch'
 import {useLog} from './hooks/use-log'
-import {
-  useMetrics,
-  findUnused,
-  findNeverExecuted,
-  hottest,
-  slowest,
-  errorProne,
-  mostGated
-} from './hooks/use-metrics'
 import {sensor, LogLevel} from './components/sensor'
-import {useCloud} from './hooks/use-cloud'
-import {poll, supabaseLive} from './components/cyre-cloud'
 
-// Main exports with branch system
 export {
-  cyre,
+  Cyre, // Cyre.init(settings) -> {cyre, control}
+  cyre, // public handle of the instance - import it anywhere
+  link, // return link(id, payload) from a handler to chain to another channel
+  isLink, // is this value a link() chain signal? (tests)
+  // pipe operators
+  schema,
+  required,
+  when,
+  select,
+  map,
+  tap,
+  distinct,
+  SKIP,
+  FAIL,
+  skip,
+  fail,
+  // hooks
   useCyre,
-  useGroup,
   useBranch,
-  useCollective,
-  useLog, //subscribe to sensor's log/error stream - the previously-TODO'd "system channels: ... on error" listed above
-  useMetrics, //live, push-based metrics (events, chart series, per-channel rows) - the previously-commented-out "metrics for external live stat monitors" listed above
-  findUnused, //pure analyzers over useMetrics().channels() rows
-  findNeverExecuted,
-  hottest,
-  slowest,
-  errorProne,
-  mostGated, //channels most absorbed by throttle/debounce/buffer - see libs/metrics-analysis.ts
-  useCloud, //live/polled cloud data (Supabase Realtime, HTTP polling, custom SDKs) feeding channels
-  poll, //useCloud source: interval pull - URL or function (e.g. a Supabase query)
-  supabaseLive, //useCloud source: Supabase Realtime over your own client - no dependency
-  //orchestration, //advanced task setup// not sure to expose this
-  sensor, //utility logger function
-  sensor as log, //utility logger function
-  LogLevel //so a useLog({level}) filter can be written without a magic number
+  useLog, // subscribe to sensor's log/error stream
+  sensor, // utility logger
+  sensor as log,
+  LogLevel
 }
 
-// Types for the useCyre + useBranch trilogy - so consumers never need to
-// deep-import from 'cyre/src/...' (which doesn't even resolve from a real
-// npm install - only './index.ts' is published) just to name a hook's
-// config or return type in their own code.
-export type {UseCyreConfig, CyreHook} from './hooks/use-cyre'
-export type {UseBranchConfig} from './hooks/use-branch'
 export type {
-  UseCloudConfig,
-  CloudHook,
-  CloudSource,
-  CloudContext,
-  CloudStatus,
-  CloudSnapshot,
-  CloudMeta,
-  CloudRoute,
-  CloudResync
-} from './types/cloud'
-export type {
-  PollOptions,
-  SupabaseLiveOptions,
-  SupabaseTableWatch,
-  SupabaseLikeClient,
-  SupabaseLikeChannel,
-  SupabaseClientInput,
-  LiveValue
-} from './components/cyre-cloud'
-export type {Branch, BranchConfig} from './types/hooks'
-
-// Types for the two hooks above
+  ActionPayload,
+  BranchOptions,
+  CallOptions,
+  CallStatus,
+  ChannelConfig,
+  ConcurrencyConfig,
+  CyreBranch,
+  CyreControl,
+  CyrePublic,
+  CyreResponse,
+  EventHandler,
+  InitResult,
+  InterceptHooks,
+  LinkTarget,
+  LockOptions,
+  Operator,
+  RegisterResult,
+  RetryConfig,
+  ShutdownOptions,
+  SubscriptionResponse
+} from './types/core'
+export type {CyreUserConfig} from './types/system'
+export type {DistinctOptions, StopSignal} from './schema/talent-definitions'
+export type {LinkSignal} from './components/cyre-dispatch'
+export type {UseCyreConfig, CyreHook, HookInstance} from './hooks/use-cyre'
+export type {UseBranchConfig, BranchHandle} from './hooks/use-branch'
+export type {BranchConfig} from './types/hooks'
 export type {UseLogConfig, LogHook} from './hooks/use-log'
-export type {UseMetricsConfig, MetricsHook, MetricsSnapshot} from './hooks/use-metrics'
-export type {
-  MetricsSample,
-  ChannelMetricsRow,
-  MetricsEventMap,
-  MetricsEventName,
-  SlowTaskEvent,
-  ChannelErrorEvent,
-  RecuperationEvent,
-  TickEvent
-} from './context/metrics-stream'
 export type {SensorEvent, MetricEvent} from './components/sensor'
 export type {SensorLogEvent} from './context/sensor-state'
-export type {
-  ChannelMetricsResult,
-  SystemMetricsResult,
-  MetricsExportResult
-} from './types/system'
 
 // Version information
-export const version = '4.6.0'
+export const version = VERSION
 
-// Also export cyre as the default export for maximum compatibility
-export default cyre
+export default Cyre

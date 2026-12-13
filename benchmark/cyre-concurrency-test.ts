@@ -11,7 +11,7 @@
  * 4. Channel isolation and independence
  */
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 class CyreConcurrencyTest {
   /**

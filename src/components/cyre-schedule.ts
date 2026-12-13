@@ -13,6 +13,7 @@ import type {
   TaskFilter
 } from '../types/timeline'
 import {metricsState} from '../context/metrics-state'
+import {controlState} from '../context/control-state'
 import {scheduleState} from '../context/schedule-state'
 import {sensor} from '../components/sensor'
 import {TimeKeeper} from '../components/cyre-timekeeper'
@@ -321,7 +322,7 @@ export const schedule = {
       // no effect on schedule.task() at all, silently defeating the
       // "no more registrations past this point" guarantee lock() gives
       // for everything else.
-      const registerCheck = metricsState.canRegister()
+      const registerCheck = controlState.canRegisterAt('')
       if (!registerCheck.allowed) {
         return {ok: false, message: registerCheck.messages.join(', ')}
       }
@@ -637,6 +638,21 @@ export const schedule = {
     }
   }
 }
+
+// v5: core finds schedule through the subsystem registry instead of
+// importing it - reset/pause/resume reach scheduled tasks only when this
+// module is loaded (import 'cyre/schedule')
+controlState.registerSubsystem({
+  name: 'schedule',
+  owns: id => schedule.get(id) !== undefined,
+  pause: id => {
+    if (id) schedule.pause(id)
+  },
+  resume: id => {
+    if (id) schedule.resume(id)
+  },
+  reset: () => schedule.reset()
+})
 
 // Export the schedule API
 export default schedule

@@ -2,7 +2,7 @@
 // Branch system demonstration with actual Cyre ecosystem APIs
 // File location: demonstrates branch system with real functional TypeScript patterns
 
-import {cyre, useBranch, orchestration} from '../src'
+import {cyre, useBranch, orchestration} from '../src/compat/v4'
 import {sensor} from '../src/components/sensor'
 import {schedule} from '../src/components/cyre-schedule'
 import {Branch} from '../src/types/hooks'

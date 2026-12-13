@@ -1,5 +1,5 @@
 // demo/heartbeat.ts
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 
 // Initialize first
 await cyre.init()

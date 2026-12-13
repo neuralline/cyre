@@ -2,7 +2,6 @@
 // useCloud - live and polled cloud data feeding Cyre channels
 
 import type {ActionPayload, CyreResponse, EventHandler, IO} from '../types/core'
-import type {Branch} from '../types/hooks'
 import type {
   CloudContext,
   CloudHook,
@@ -12,9 +11,11 @@ import type {
   CloudStatus,
   UseCloudConfig
 } from '../types/cloud'
-import {cyre, CyreInstance} from '../app'
+import {core as cyre} from '../app'
+import type {HookInstance as CyreInstance} from './use-cyre'
 import {io} from '../context/state'
 import {cloudState, type CloudEntry} from '../context/cloud-state'
+import {controlState} from '../context/control-state'
 import {getHandlers} from '../components/cyre-on'
 import {sensor} from '../components/sensor'
 
@@ -64,13 +65,13 @@ const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
 export const useCloud = <TPayload = ActionPayload>(
-  instance: CyreInstance | Branch,
+  instance: CyreInstance,
   config: UseCloudConfig
 ): CloudHook<TPayload> => {
   if (
     !instance ||
     typeof instance.path !== 'function' ||
-    typeof instance.action !== 'function'
+    (typeof instance.channel !== 'function' && typeof instance.action !== 'function')
   ) {
     sensor.error('useCloud requires a valid cyre or branch instance', 'use-cloud')
     throw new Error('useCloud requires a valid cyre or branch instance')
@@ -88,12 +89,15 @@ export const useCloud = <TPayload = ActionPayload>(
   const statusLocalId = `${localId}/status`
   const statusId = path ? `${path}/${statusLocalId}` : statusLocalId
   const isBranch = path !== ''
-
-  // Same registration path as useCyre - instance.action() handles branch prefixing
-  const register = (channelConfig: IO): {ok: boolean; message: string} =>
-    isBranch
-      ? (instance as Branch).action(channelConfig)
-      : (instance as CyreInstance).action(channelConfig)
+  // Same registration path as useCyre: a v5 node prefixes its own path
+  // (and rejects a manual one); a v4 compat instance takes path/localId
+  const register = (channelConfig: IO): {ok: boolean; message: string} => {
+    if (typeof instance.channel === 'function') {
+      const {path: _path, localId: _localId, ...v5Config} = channelConfig
+      return instance.channel(v5Config)
+    }
+    return instance.action!(channelConfig)
+  }
 
   // A previous useCloud with the same id - disconnect it before taking over
   cloudState.get(channelId)?.control.teardown()
@@ -316,3 +320,25 @@ export const useCloud = <TPayload = ActionPayload>(
 }
 
 export default useCloud
+
+// v5: core reaches useCloud sources through the subsystem registry -
+// registered here, where sources are created, so core never loads cloud code
+controlState.registerSubsystem({
+  name: 'cloud',
+  owns: id => cloudState.get(id) !== undefined,
+  // a live socket is not a timer: global pause/resume reach it here
+  pause: id => {
+    if (id) cloudState.get(id)?.control.pause()
+    else cloudState.getAll().forEach(source => source.control.pause())
+  },
+  resume: id => {
+    if (id) cloudState.get(id)?.control.resume()
+    else
+      cloudState
+        .getAll()
+        .filter(source => source.status === 'paused')
+        .forEach(source => source.control.resume())
+  },
+  forgetChannel: id => cloudState.get(id)?.control.teardown(),
+  reset: () => cloudState.reset()
+})

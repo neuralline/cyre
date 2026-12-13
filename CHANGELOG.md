@@ -1,5 +1,145 @@
 # Changelog
 
+## 5.0.0
+
+Breaking release. See `MIGRATION.md`. Design: `docs/v5-rfc.md`.
+
+### Breaking
+
+- **Owned instance.** `const {cyre, control} = Cyre.init(settings)` creates the instance. Only the first `Cyre.init()`
+  receives `control`; later calls get `{ok: false, control: undefined}` and their settings are ignored. `Cyre.init()` is
+  synchronous.
+- **Two handles.** The public `cyre` (and every branch) registers, subscribes, calls and locks itself. `control` alone
+  unlocks, clears, resets, shuts down, pauses everything and changes settings. Both handles are frozen.
+- **`cyre.action()` → `cyre.channel()`.** `components/cyre-actions.ts` is now `components/cyre-channel.ts`.
+- **Talents → `pipe`.** `schema`, `required`, `condition`, `selector`, `transform` and `detectChanges` are replaced by an
+  ordered `pipe: [schema(s), required(), when(fn), select(fn), map(fn), distinct(), tap(fn)]`. `cyre.channel()` rejects
+  the old fields and names the replacement in its error.
+- **Locks per node.** `cyre.lock()` freezes root only; each branch locks itself (`branch.lock({deep?, strict?})`);
+  `control.lock()` freezes everything. Only `control` unlocks. A lock freezes channels, `forget()` and new branches;
+  `on()` stays open (late outposts) unless the lock is strict. `control.lock()` is strict.
+- **`link()` is the only chain signal** on v5 channels; a returned `{id, payload}` is plain data (`intraLink: true`
+  restores the v4 behavior per channel).
+- **`control.clear()`** resets payloads to defaults; **`control.reset()`** removes every channel; **`control.shutdown()`**
+  no longer ends the process unless called with `{exit: true}`.
+- **Subpath entries.** `cyre/schedule`, `cyre/orchestration`, `cyre/metrics`, `cyre/schema`, `cyre/cloud`.
+  The core entry no longer contains them, keeping the core bundle lean with shared ESM chunks across all subpaths.
+- Removed from the public object: `status()`, `getPrevious`/`hasChanged`
+  (`cyre.get(id).prevReq`, `distinct()`), `getHistory` (`cyre.history(id)`), `dispatchTimeout` (`timeout`),
+  `errorStrategy: 'retry'` (`retry`), `useCollective`, and `useGroup`. (`path()` exists on every node; root returns `''`.)
+
+### Added
+
+- **Declared `link`.** `cyre.channel({id, link: 'next/id'})` sends the handler's result to the next channel after a
+  successful run; `link: result => id | undefined` routes by the result; `link: {to, map}` reshapes it. A handler's own
+  `link()` overrides it; a multi-handler channel links its collected result once. `isLink(value)` (tests) tells a chain
+  signal from data.
+- **A link to an unregistered channel fails** (`status: 'failed'`, `error: 'link-target-missing'`) instead of returning
+  the link object as data; locking a node warns about static `link` targets that don't exist.
+- **Held work.** `channel({id, load})`: the first call that finds no handler runs `load()` (e.g. import and create a panel)
+  and is then dispatched to it. `branch(id, {load, lockAfterLoad?})`: the first call to an unregistered id under the
+  branch loads it, locks it (soft) and takes the call; `branch.load()` prefetches. Loaders run once; a failure is
+  retried on the next call.
+- `node.pause(id)` / `node.resume(id)` for a node's own timers; `node.has(id)` - is a channel registered.
+- `control.clear(id?, {keepWindows: true})` resets payloads but lets open debounce/buffer windows settle (v4
+  `resetPayload` behavior).
+- A v5 channel whose handler returns a v4-style `{id, payload}` aimed at a real channel logs a one-time warning
+  pointing at `link()`.
+- Per-call options: `cyre.call(id, payload, {signal, timeout})`.
+- Channel `retry: {attempts, backoff}` and `concurrency: n | {limit, queue}`.
+- `control.intercept({before, after})`, `control.onError(fn)`, `control.configure(settings)`, `control.logLevel(level)`.
+- `SKIP`, `FAIL`, `skip(reason)`, `fail(reason)` for custom operators.
+- `scripts/migrate-v5.ts` (`pnpm migrate:v5 <dir> [--write]`).
+- `demo/v5-quick-start.ts`, `test/cyre-v5.test.ts`.
+
+### Changed
+
+- `distinct()` remembers the last value at its own position in the pipe (`context/operator-state.ts`), so a later
+  `map()` that stamps a timestamp no longer defeats it, and it works with `keepPayload: false`.
+- `branch.destroy()` is synchronous; `getStats()` returns real counts.
+- Registration messages say "Channel registered/updated".
+- Core no longer imports schedule, orchestration or cloud: they register with the control plane
+  (`context/control-state.ts`) when loaded.
+
+### Performance
+
+- Concurrency queues hand slots over in O(1) (they used `Array.shift()`, O(n) per handover): 20,000 queued calls on a
+  `concurrency` channel went from 57k to 179k calls/s.
+- A channel `timeout` no longer arms a timer for a handler that returns synchronously, and a timer that is needed costs one
+  promise instead of three: overhead on the fast path went from 32% to 13%.
+- `demo/v5-speed-demo.ts` (`pnpm benchmark:v5`): speed, concurrency, retry, held work, locks and mixed load on the v5 API.
+
+### Docs
+
+- Rewritten for v5: `docs/cyre-api-reference.md`, `docs/CYRE-USAGE-GUIDE.md`, `docs/CYRE-LOGIC.md`,
+  `docs/channel-architecture.md`, `docs/hotpath-performance-analysis.md` (measured v4 vs v5 numbers).
+- `comprehensive-guide-to-cyre.md`, `cyre-dynamic-live-features.md` and `cyre-design-patterns-in-holo-carousel.md`
+  are marked as written for v3/v4.
+
+### Internals
+
+- `context/control-state.ts`: init generation, lock tree, subsystem registry, interceptors, concurrency slots.
+- `components/cyre-node.ts` (public handle for root and branches) and `components/cyre-control.ts` (`Cyre.init`,
+  control handle).
+- The timer engine no longer maintains `executionGroups`/`precisionGroups` on every keep/forget; `status()` computes them
+  on demand.
+- The console log threshold moved from a module-level `let` in `sensor.ts` into `context/sensor-state.ts`.
+- `build.ts` builds every entry with shared ESM chunks (one engine state across subpaths) and one CJS bundle with
+  per-entry re-export files.
+
+
+## 4.8.3
+
+Fixes from `claude/cyre-analysis-2026-11.md`. Regression tests are in `test/cyre-core-fixes.test.ts`.
+
+### Behaviour changes to check in your app
+
+- **Multi-handler `ok`** - a call where every handler fails is now `ok: false`. `errorStrategy: 'continue'` used to force
+  `ok: true` (with a `null` payload). It now only means "keep running the remaining handlers".
+- **`dispatch: 'race'`** resolves with the first handler to succeed, not the first to settle. A fast failure no longer
+  beats a slower success.
+- **A call with no payload** delivers the channel's default `payload`, else `undefined`, on every channel. Channels with
+  a protection or talent used to re-send the last payload, while fast-path channels did not. Use `state: true` for a
+  channel that should re-send its current value. An explicit `null` is delivered as `null`.
+- **`selector` / `transform` returning `undefined`** now delivers `undefined`. The original payload used to pass through.
+- **`detectChanges` and `cyre.hasChanged()`** compare plain objects, arrays and Dates by value (up to 8 levels deep)
+  instead of one level by reference.
+- **`buffer` with `throttle` or `debounce`** is rejected at registration. The buffer was silently ignored before.
+- **`repeat: 0`** no longer executes once.
+- **`cyre.pause()`** with no id leaves the breathing timer running.
+- A timer callback that throws uses up one of a counted timer's repeats. A one-shot timer used to retry forever.
+
+### Added
+
+- `CyreResponse.status`: `'executed' | 'failed' | 'skipped' | 'throttled' | 'scheduled' | 'rejected' | 'cancelled'`.
+- `detectChanges: (previous, next) => boolean` - your own comparator.
+- `intraLink: false` on a channel - its handler's return value is never read as an IntraLink signal.
+
+### Fixed
+
+- A debounced call that landed while the previous window's handler was still running was lost and resolved with the
+  previous window's result. Same for buffer, where `'append'` also redelivered the earlier batch.
+- `cyre.forget(id)` or `TimeKeeper.pause(id)` from inside that timer's own callback was undone when the callback returned.
+- An IntraLink cycle (`a -> b -> a`) never stopped: the 10-hop guard was always handed depth 0.
+- `cyre.forget(id)` left the channel's debounce and buffer timers running; an old buffered payload could be delivered to
+  a re-registered channel.
+- Interval timers kept dispatching a channel's old configuration after it was re-registered.
+- `cyre.clear()` followed by `cyre.init()` left breathing off.
+- A synchronous throw in one parallel handler skipped the remaining handlers.
+- `dispatchTimeout` was ignored on single-handler channels.
+- Multi-handler failures were not counted in `_errorCount` or reported to `useMetrics`.
+- `required: true` rejected `Date`, `Map`, `Set` and class instances as "empty object".
+- A backward step of the system clock stalled every interval and debounce by the size of the step.
+- Recuperation flapped on and off when stress hovered at the threshold; it now exits only below `stress.medium`.
+
+### Performance
+
+- Arming or removing a timer no longer scans the timeline or rewrites metrics state: ~4 us per debounced call at any
+  timer count (was 25 us at 500 active timers, 175 us at 8,000).
+- Per-channel `errors` is a bounded list of the last 10 instead of an ever-growing array copied on each failure.
+- Stress calculation no longer goes through a `JSON.stringify`-keyed memoize; metrics state is frozen on write, not on
+  every read.
+
 ## Unreleased (4.8.0)
 
 ### Added

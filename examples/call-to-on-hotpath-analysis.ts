@@ -1,7 +1,7 @@
 // examples/call-to-on-hotpath-analysis.ts
 // Analysis of cyre .call to .on handler execution hotpath performance
 
-import cyre from '../src/index'
+import cyre from '../src/compat/v4'
 
 /**
  * HOTPATH ANALYSIS: .call to .on handler execution

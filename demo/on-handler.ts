@@ -2,7 +2,7 @@
 // Complete Smart Execution Operators - Usage Examples and Integration
 // This shows how the enhanced system works end-to-end
 
-import {cyre} from '../src/app'
+import {cyre} from '../src/compat/v4'
 import {getHandlerStats} from '../src/components/cyre-on'
 
 /*

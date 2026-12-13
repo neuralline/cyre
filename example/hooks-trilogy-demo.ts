@@ -2,7 +2,7 @@
 // The Complete Beautiful Trilogy: useCyre + useBranch + useCompose
 // Shows the difference between cyre.group (management) vs useCompose (execution)
 
-import {useBranch, useCyre, useGroup} from '../src'
+import {useBranch, useCyre, useGroup} from '../src/compat/v4'
 
 /**
  * Complete demonstration of the beautiful trilogy working together

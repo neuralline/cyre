@@ -1,7 +1,7 @@
 // examples/advanced-orchestrations.ts
 // Advanced orchestration examples showcasing complex workflows
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 // =============================================================================
 // SMART HOME AUTOMATION SYSTEM

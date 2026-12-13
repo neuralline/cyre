@@ -35,7 +35,7 @@
 // delegation in pause()/resume() didn't regress the case it already worked
 // for.
 
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 
 const schedule = cyre.schedule
 const orchestration = cyre.orchestration

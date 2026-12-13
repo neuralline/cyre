@@ -1,7 +1,7 @@
 // test/timekeeper-integration-test.ts
 // Simple test to verify timekeeper integration is working
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 console.log('🧪 Testing Timekeeper Integration')
 

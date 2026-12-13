@@ -23,11 +23,13 @@
 // would kill the vitest worker. Teardown instead deactivates + forgets every
 // orchestration this file registered.
 import {describe, it, expect, beforeAll, afterAll} from 'vitest'
-import {cyre} from '../src'
+import {Cyre, cyre, type CyreControl} from '../src/index'
+import {orchestration} from '../src/entries/orchestration'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
-describe('cyre.orchestration', () => {
+describe('orchestration', () => {
+  let control: CyreControl
   let heartbeatCount = 0
   let opsCount = 0
   let flakyCalls = 0
@@ -35,31 +37,32 @@ describe('cyre.orchestration', () => {
   let fallbackCount = 0
 
   beforeAll(async () => {
-    await cyre.init()
+    const init = await Cyre.init()
+    control = init.control!
 
     // --- plain channels the orchestrations below target -------------------
-    cyre.action({id: 'log/event'})
+    cyre.channel({id: 'log/event'})
     cyre.on('log/event', () => {
       heartbeatCount++
       return {ok: true}
     })
 
-    cyre.action({id: 'notify/ops'})
+    cyre.channel({id: 'notify/ops'})
     cyre.on('notify/ops', () => {
       opsCount++
       return {ok: true}
     })
 
-    cyre.action({id: 'rollback/db', delay: 30})
+    cyre.channel({id: 'rollback/db', delay: 30})
     cyre.on('rollback/db', () => ({ok: true, done: 'db'}))
 
-    cyre.action({id: 'rollback/cache', delay: 30})
+    cyre.channel({id: 'rollback/cache', delay: 30})
     cyre.on('rollback/cache', () => ({ok: true, done: 'cache'}))
 
     // --- orchestrations -----------------------------------------------------
 
     // 1) time trigger - real TimeKeeper-backed recurring schedule
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'time-trigger-test',
       triggers: [{name: 'tick', type: 'time', interval: 100}],
       workflow: [{name: 'log', type: 'action', targets: 'log/event'}]
@@ -73,7 +76,7 @@ describe('cyre.orchestration', () => {
     // orchestration-engine.ts rather than assumed.
     // `iterations` on the loop step below is now configurable (Update 13 -
     // previously hardcoded to 3 with no way to override it).
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'workflow-test',
       triggers: [],
       workflow: [
@@ -105,7 +108,7 @@ describe('cyre.orchestration', () => {
     // 2b) loop step with no `iterations` set at all - confirms the fix
     // stays backward compatible: omitting it still runs 3 times, the old
     // hardcoded default, rather than 0 or throwing.
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'loop-default-test',
       triggers: [],
       workflow: [
@@ -118,7 +121,7 @@ describe('cyre.orchestration', () => {
     })
 
     // 3) failing condition step with onError: 'abort'
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'abort-test',
       triggers: [],
       workflow: [
@@ -133,21 +136,21 @@ describe('cyre.orchestration', () => {
     })
 
     // 4) actions-only execution path (config.actions, not config.workflow)
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'actions-list-test',
       triggers: [],
       actions: [{action: 'broadcast', targets: ['notify/ops', 'log/event']}]
     })
 
     // 5) channel trigger - fires when the watched channel is called directly
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'channel-trigger-test',
       triggers: [{name: 'on-ops', type: 'channel', channels: 'notify/ops'}],
       workflow: [{name: 'log', type: 'action', targets: 'log/event'}]
     })
 
     // 6) condition trigger - polls on its own via TimeKeeper
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'condition-trigger-test',
       triggers: [
         {name: 'poll', type: 'condition', condition: () => true, interval: 100}
@@ -158,7 +161,7 @@ describe('cyre.orchestration', () => {
     // 7) registered here (pre-lock) so the forget() teardown test doesn't
     // need to call keep() itself - keep() is locked out once cyre.lock()
     // runs below, same as every other registration in this file.
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'forget-me',
       triggers: [],
       workflow: [{name: 'noop', type: 'action', targets: 'log/event'}]
@@ -166,37 +169,37 @@ describe('cyre.orchestration', () => {
 
     // --- step policy / concurrency (engine upgrade) -------------------------
 
-    cyre.action({id: 'capture/payload'})
+    cyre.channel({id: 'capture/payload'})
     cyre.on('capture/payload', (payload: any) => {
       capturedPayloads.push(payload)
       return payload
     })
 
     // fails its first two calls of every round, then succeeds
-    cyre.action({id: 'flaky/service'})
+    cyre.channel({id: 'flaky/service'})
     cyre.on('flaky/service', () => {
       flakyCalls++
       if (flakyCalls % 3 !== 0) throw new Error('flaky failure')
       return {recovered: true}
     })
 
-    cyre.action({id: 'user/lookup'})
+    cyre.channel({id: 'user/lookup'})
     cyre.on('user/lookup', (payload: any) => ({
       id: payload?.userId,
       tier: 'gold'
     }))
 
-    cyre.action({id: 'fallback/handler'})
+    cyre.channel({id: 'fallback/handler'})
     cyre.on('fallback/handler', () => {
       fallbackCount++
       return {fallback: true}
     })
 
-    cyre.action({id: 'slow/target', delay: 120})
+    cyre.channel({id: 'slow/target', delay: 120})
     cyre.on('slow/target', () => ({ok: true}))
 
     // async condition resolving false must actually be treated as false
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'async-condition-test',
       triggers: [],
       workflow: [
@@ -211,7 +214,7 @@ describe('cyre.orchestration', () => {
     })
 
     // a {ok: false} channel response fails the step -> abort applies
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'failed-call-test',
       triggers: [],
       workflow: [
@@ -226,7 +229,7 @@ describe('cyre.orchestration', () => {
     })
 
     // a deliberate falsy step payload is passed through, not replaced
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'falsy-payload-test',
       triggers: [],
       workflow: [
@@ -235,7 +238,7 @@ describe('cyre.orchestration', () => {
     })
 
     // retries recover a flaky step; output stores the handler payload
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'retry-test',
       triggers: [],
       workflow: [
@@ -252,7 +255,7 @@ describe('cyre.orchestration', () => {
     })
 
     // step timeout fails the step (slow/target waits out a 120ms delay)
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'timeout-test',
       triggers: [],
       workflow: [
@@ -268,7 +271,7 @@ describe('cyre.orchestration', () => {
 
     // data flow: output -> ctx.variables -> payload fn + string condition,
     // and a false condition with fallback steps acts as an else branch
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'data-flow-test',
       triggers: [],
       workflow: [
@@ -307,38 +310,38 @@ describe('cyre.orchestration', () => {
       {name: 'hold', type: 'delay' as const, timeout: 60},
       {name: 'log', type: 'action' as const, targets: 'log/event'}
     ]
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'concurrency-drop-test',
       triggers: [],
       workflow: slowWorkflow
     })
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'concurrency-queue-test',
       triggers: [],
       concurrency: 'queue',
       workflow: slowWorkflow
     })
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'concurrency-queue-limit-test',
       triggers: [],
       concurrency: 'queue',
       queueLimit: 1,
       workflow: slowWorkflow
     })
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'concurrency-parallel-test',
       triggers: [],
       concurrency: 'parallel',
       workflow: slowWorkflow
     })
-    cyre.orchestration.keep({
+    orchestration.keep({
       id: 'queue-forget-test',
       triggers: [],
       concurrency: 'queue',
       workflow: slowWorkflow
     })
 
-    cyre.lock()
+    control.lock()
   })
 
   afterAll(() => {
@@ -363,35 +366,36 @@ describe('cyre.orchestration', () => {
       'concurrency-parallel-test',
       'queue-forget-test'
     ].forEach(id => {
-      cyre.orchestration.activate(id, false)
-      cyre.orchestration.forget(id)
+      orchestration.activate(id, false)
+      orchestration.forget(id)
     })
+    control.shutdown()
   })
 
   it('rejects orchestration.keep() once the system is locked', () => {
     // Confirms the Update 9 fix: keep() now calls metricsState.canRegister()
-    // the same way cyre.action()/cyre.on() do, so cyre.lock() actually
+    // the same way cyre.channel()/cyre.on() do, so cyre.lock() actually
     // covers orchestration registration. This was implemented but never
     // independently verified against a live run until this test.
-    const result = cyre.orchestration.keep({
+    const result = orchestration.keep({
       id: 'should-be-rejected',
       triggers: [],
       workflow: [{name: 'noop', type: 'action', targets: 'log/event'}]
     })
     expect(result.ok).toBe(false)
-    expect(cyre.orchestration.get('should-be-rejected')).toBeUndefined()
+    expect(orchestration.get('should-be-rejected')).toBeUndefined()
   })
 
   it('a time trigger fires repeatedly while active and stops on deactivate', async () => {
     const before = heartbeatCount
-    const activation = cyre.orchestration.activate('time-trigger-test', true)
+    const activation = orchestration.activate('time-trigger-test', true)
     expect(activation.ok).toBe(true)
 
     await wait(350)
     const whileActive = heartbeatCount
     expect(whileActive).toBeGreaterThan(before)
 
-    cyre.orchestration.activate('time-trigger-test', false)
+    orchestration.activate('time-trigger-test', false)
     await wait(150)
     expect(heartbeatCount).toBe(whileActive)
   })
@@ -399,7 +403,7 @@ describe('cyre.orchestration', () => {
   it('runs a parallel -> sequential -> loop workflow to completion via call()', async () => {
     const opsBefore = opsCount
     const heartbeatBefore = heartbeatCount
-    const result = await cyre.orchestration.call('workflow-test')
+    const result = await orchestration.call('workflow-test')
     expect(result.ok).toBe(true)
 
     // parallel step fanned out to both notify/ops sub-steps
@@ -411,20 +415,20 @@ describe('cyre.orchestration', () => {
     // hardcoded 3.
     expect(heartbeatCount).toBe(heartbeatBefore + 2)
 
-    const status = cyre.orchestration.getStatus('workflow-test')
+    const status = orchestration.getStatus('workflow-test')
     expect(status?.executionCount).toBeGreaterThan(0)
   })
 
   it('a loop step with no `iterations` set falls back to 3, the old hardcoded default', async () => {
     const heartbeatBefore = heartbeatCount
-    const result = await cyre.orchestration.call('loop-default-test')
+    const result = await orchestration.call('loop-default-test')
     expect(result.ok).toBe(true)
     expect(heartbeatCount).toBe(heartbeatBefore + 3)
   })
 
   it('runs sequential sub-steps in true completion order, not just call order', async () => {
     const start = Date.now()
-    const result = await cyre.orchestration.call('workflow-test')
+    const result = await orchestration.call('workflow-test')
     const elapsed = Date.now() - start
     expect(result.ok).toBe(true)
     // rollback/db and rollback/cache each carry delay: 30 and run
@@ -437,7 +441,7 @@ describe('cyre.orchestration', () => {
 
   it('aborts the workflow before a later step runs when a condition fails with onError: abort', async () => {
     const before = heartbeatCount
-    const result = await cyre.orchestration.call('abort-test')
+    const result = await orchestration.call('abort-test')
     expect(result.ok).toBe(false)
     // the 'never-runs' action step must not have executed
     expect(heartbeatCount).toBe(before)
@@ -446,15 +450,15 @@ describe('cyre.orchestration', () => {
   it('fans a single actions-list entry out to multiple targets', async () => {
     const opsBefore = opsCount
     const heartbeatBefore = heartbeatCount
-    const result = await cyre.orchestration.call('actions-list-test')
+    const result = await orchestration.call('actions-list-test')
     expect(result.ok).toBe(true)
     expect(opsCount).toBe(opsBefore + 1)
     expect(heartbeatCount).toBe(heartbeatBefore + 1)
   })
 
   it('a channel trigger fires exactly once per direct call and stops after deactivate', async () => {
-    cyre.orchestration.activate('channel-trigger-test', true)
-    const status = cyre.orchestration.getStatus('channel-trigger-test')
+    orchestration.activate('channel-trigger-test', true)
+    const status = orchestration.getStatus('channel-trigger-test')
     // channel triggers subscribe directly - no TimeKeeper timer involved
     expect(status?.timeKeeperInfo.timerCount).toBe(0)
 
@@ -463,22 +467,22 @@ describe('cyre.orchestration', () => {
     await wait(50)
     expect(heartbeatCount).toBe(before + 1)
 
-    cyre.orchestration.activate('channel-trigger-test', false)
+    orchestration.activate('channel-trigger-test', false)
     await cyre.call('notify/ops', {})
     await wait(50)
     expect(heartbeatCount).toBe(before + 1)
   })
 
   it('a condition trigger polls on its own and stops after deactivate', async () => {
-    cyre.orchestration.activate('condition-trigger-test', true)
-    const status = cyre.orchestration.getStatus('condition-trigger-test')
+    orchestration.activate('condition-trigger-test', true)
+    const status = orchestration.getStatus('condition-trigger-test')
     expect(status?.timeKeeperInfo.timerCount).toBe(1)
 
     const before = heartbeatCount
     await wait(250)
     expect(heartbeatCount).toBeGreaterThan(before)
 
-    cyre.orchestration.activate('condition-trigger-test', false)
+    orchestration.activate('condition-trigger-test', false)
     const afterDeactivate = heartbeatCount
     await wait(250)
     expect(heartbeatCount).toBe(afterDeactivate)
@@ -486,13 +490,13 @@ describe('cyre.orchestration', () => {
 
   it('forget() tears an orchestration down completely', () => {
     // registered in beforeAll (pre-lock) - see comment there
-    expect(cyre.orchestration.get('forget-me')).toBeDefined()
+    expect(orchestration.get('forget-me')).toBeDefined()
 
-    const forgotten = cyre.orchestration.forget('forget-me')
+    const forgotten = orchestration.forget('forget-me')
     expect(forgotten).toBe(true)
-    expect(cyre.orchestration.get('forget-me')).toBeUndefined()
+    expect(orchestration.get('forget-me')).toBeUndefined()
     expect(
-      cyre.orchestration
+      orchestration
         .list()
         .find(
           (runtime: {config: {id: string}}) => runtime.config.id === 'forget-me'
@@ -500,20 +504,20 @@ describe('cyre.orchestration', () => {
     ).toBeUndefined()
 
     // forgetting again reports false rather than throwing
-    expect(cyre.orchestration.forget('forget-me')).toBe(false)
+    expect(orchestration.forget('forget-me')).toBe(false)
   })
 
   describe('step policy / concurrency', () => {
     it('awaits async step conditions - an async false really is false', async () => {
       const before = heartbeatCount
-      const result = await cyre.orchestration.call('async-condition-test')
+      const result = await orchestration.call('async-condition-test')
       expect(result.ok).toBe(false)
       expect(heartbeatCount).toBe(before)
     })
 
     it('a {ok: false} channel response fails the step, so onError: abort stops the workflow', async () => {
       const before = heartbeatCount
-      const result = await cyre.orchestration.call('failed-call-test')
+      const result = await orchestration.call('failed-call-test')
       expect(result.ok).toBe(false)
       expect(result.message).toContain('does/not-exist')
       expect(heartbeatCount).toBe(before)
@@ -521,13 +525,13 @@ describe('cyre.orchestration', () => {
 
     it('passes a deliberate falsy step payload through instead of the trigger payload', async () => {
       capturedPayloads = []
-      await cyre.orchestration.call('falsy-payload-test', {from: 'trigger'})
+      await orchestration.call('falsy-payload-test', {from: 'trigger'})
       expect(capturedPayloads).toEqual([0])
     })
 
     it('retries a failing step and stores the recovered payload via output', async () => {
       flakyCalls = 0
-      const result = await cyre.orchestration.call('retry-test')
+      const result = await orchestration.call('retry-test')
       expect(result.ok).toBe(true)
       expect(flakyCalls).toBe(3) // 1 attempt + 2 retries
       expect(result.variables?.flakyResult).toEqual({recovered: true})
@@ -535,7 +539,7 @@ describe('cyre.orchestration', () => {
 
     it('fails a step that exceeds its timeout', async () => {
       const start = Date.now()
-      const result = await cyre.orchestration.call('timeout-test')
+      const result = await orchestration.call('timeout-test')
       expect(result.ok).toBe(false)
       expect(result.message).toContain('timed out after 30ms')
       expect(Date.now() - start).toBeLessThan(110)
@@ -544,7 +548,7 @@ describe('cyre.orchestration', () => {
     it('passes data between steps via output/variables and runs fallback steps as an else branch', async () => {
       capturedPayloads = []
       const fallbackBefore = fallbackCount
-      const result = await cyre.orchestration.call('data-flow-test', {
+      const result = await orchestration.call('data-flow-test', {
         userId: 'u-1'
       })
       expect(result.ok).toBe(true)
@@ -558,42 +562,42 @@ describe('cyre.orchestration', () => {
     })
 
     it("concurrency 'drop' (default) skips a run while one is in flight", async () => {
-      const metricsBefore = cyre.orchestration.get('concurrency-drop-test')!
+      const metricsBefore = orchestration.get('concurrency-drop-test')!
         .metrics.totalExecutions
       const [first, second] = await Promise.all([
-        cyre.orchestration.call('concurrency-drop-test'),
-        cyre.orchestration.call('concurrency-drop-test')
+        orchestration.call('concurrency-drop-test'),
+        orchestration.call('concurrency-drop-test')
       ])
       expect(first.ok).toBe(true)
       expect(second.ok).toBe(false)
       expect(second.dropped).toBe(true)
       // the dropped run never executed, so it isn't counted
       expect(
-        cyre.orchestration.get('concurrency-drop-test')!.metrics.totalExecutions
+        orchestration.get('concurrency-drop-test')!.metrics.totalExecutions
       ).toBe(metricsBefore + 1)
     })
 
     it("concurrency 'queue' runs every call, one at a time", async () => {
       const start = Date.now()
       const pending = [1, 2, 3].map(() =>
-        cyre.orchestration.call('concurrency-queue-test')
+        orchestration.call('concurrency-queue-test')
       )
-      expect(cyre.orchestration.getStatus('concurrency-queue-test')?.queued).toBe(
+      expect(orchestration.getStatus('concurrency-queue-test')?.queued).toBe(
         2
       )
       const results = await Promise.all(pending)
       expect(results.every(result => result.ok)).toBe(true)
       expect(Date.now() - start).toBeGreaterThanOrEqual(170) // 3 x ~60ms, serialized
-      expect(cyre.orchestration.getStatus('concurrency-queue-test')?.queued).toBe(
+      expect(orchestration.getStatus('concurrency-queue-test')?.queued).toBe(
         0
       )
     })
 
     it("concurrency 'queue' rejects runs beyond queueLimit", async () => {
       const results = await Promise.all([
-        cyre.orchestration.call('concurrency-queue-limit-test'), // runs
-        cyre.orchestration.call('concurrency-queue-limit-test'), // queued
-        cyre.orchestration.call('concurrency-queue-limit-test') // over limit
+        orchestration.call('concurrency-queue-limit-test'), // runs
+        orchestration.call('concurrency-queue-limit-test'), // queued
+        orchestration.call('concurrency-queue-limit-test') // over limit
       ])
       expect(results.map(result => result.ok)).toEqual([true, true, false])
       expect(results[2].message).toContain('queue full')
@@ -602,31 +606,31 @@ describe('cyre.orchestration', () => {
     it("concurrency 'parallel' keeps the old overlapping behavior", async () => {
       const start = Date.now()
       const results = await Promise.all([
-        cyre.orchestration.call('concurrency-parallel-test'),
-        cyre.orchestration.call('concurrency-parallel-test')
+        orchestration.call('concurrency-parallel-test'),
+        orchestration.call('concurrency-parallel-test')
       ])
       expect(results.every(result => result.ok)).toBe(true)
       expect(Date.now() - start).toBeLessThan(115) // overlapped, not 2 x 60ms
     })
 
     it('records metrics for trigger-started runs, not only manual call()', async () => {
-      const before = cyre.orchestration.get('channel-trigger-test')!.metrics
+      const before = orchestration.get('channel-trigger-test')!.metrics
         .totalExecutions
-      cyre.orchestration.activate('channel-trigger-test', true)
+      orchestration.activate('channel-trigger-test', true)
       await cyre.call('notify/ops', {})
       await wait(50)
-      cyre.orchestration.activate('channel-trigger-test', false)
+      orchestration.activate('channel-trigger-test', false)
 
-      const metrics = cyre.orchestration.get('channel-trigger-test')!.metrics
+      const metrics = orchestration.get('channel-trigger-test')!.metrics
       expect(metrics.totalExecutions).toBe(before + 1)
       expect(metrics.successfulExecutions).toBeGreaterThan(0)
       expect(metrics.longestExecution).toBeDefined()
     })
 
     it('forget() settles runs still waiting in the queue', async () => {
-      const running = cyre.orchestration.call('queue-forget-test')
-      const queued = cyre.orchestration.call('queue-forget-test')
-      cyre.orchestration.forget('queue-forget-test')
+      const running = orchestration.call('queue-forget-test')
+      const queued = orchestration.call('queue-forget-test')
+      orchestration.forget('queue-forget-test')
 
       const queuedResult = await queued
       expect(queuedResult.ok).toBe(false)

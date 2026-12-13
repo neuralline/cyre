@@ -32,7 +32,7 @@
 // channel itself decides whether the reading is actually worth acting on.
 // Business logic stays in the channel; the orchestration is only "when".
 
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 import {schema} from '../src/schema/cyre-schema'
 
 const schedule = cyre.schedule

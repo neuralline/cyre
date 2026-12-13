@@ -1,7 +1,7 @@
 // examples/analyzer-test-suite.ts
 // Test suite with proper error handling and debug logging
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import {metrics, metricsCore} from '../src/metrics'
 import {analyzer} from '../src/metrics/analyzer'
 

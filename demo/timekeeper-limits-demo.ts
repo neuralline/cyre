@@ -6,7 +6,7 @@
 //
 // This all goes through the public cyre.action/call API, same as any real
 // app would use it - nothing here reaches into TimeKeeper directly.
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 

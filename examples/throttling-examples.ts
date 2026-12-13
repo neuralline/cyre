@@ -2,7 +2,7 @@
 // Location: examples/throttling-examples.ts
 // COMPREHENSIVE throttling validation covering all edge cases and test scenarios
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 /*
 

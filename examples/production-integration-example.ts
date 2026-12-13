@@ -1,7 +1,7 @@
 // examples/production-integration-example.ts
 // Production-ready CYRE integration with schema validation
 
-import {cyre, schema, useCyre, cyreCompose} from '../src'
+import {cyre, schema, useCyre, cyreCompose} from '../src/compat/v4'
 import {
   memoryMonitor,
   optimizedSchemaCache

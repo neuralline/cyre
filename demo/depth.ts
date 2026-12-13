@@ -4,7 +4,7 @@
 // Multi-depth branch system testing channel IDs, paths, and call functionality
 // NOW WITH useCyre INTEGRATION TESTING
 
-import {cyre, useBranch, useCyre} from '../src'
+import {cyre, useBranch, useCyre} from '../src/compat/v4'
 
 /**
  * 🌳 MULTI-DEPTH BRANCH TESTING SYSTEM

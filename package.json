@@ -1,33 +1,57 @@
 {
   "name": "cyre",
-  "version": "4.8.2",
+  "version": "5.0.1",
   "author": "Cyre Team",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/neuralline/cyre.git"
   },
-  "main": "./dist/index.js",
+  "main": "./dist/index.cjs",
   "module": "./dist/index.js",
-  "browser": "./dist/index.umd.js",
+  "browser": "./dist/index.js",
   "devDependencies": {
     "@types/bun": "latest",
-    "@types/node": "^26.6.5",
-    "@typescript-eslint/eslint-plugin": "^8.71.2",
-    "@typescript-eslint/parser": "^8.71.2",
-    "@vitest/coverage-v8": "^5.0.4",
-    "eslint": "^10.12.0",
+    "@types/node": "^26.6.12",
+    "@typescript-eslint/eslint-plugin": "^8.75.0",
+    "@typescript-eslint/parser": "^8.75.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.17.0",
     "ts-node": "^10.9.2",
-    "tslib": "^2.8.1",
-    "tsx": "^4.23.15",
+    "tslib": "^2.9.1",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.4"
+    "vitest": "^5.1.2"
   },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
-      "require": "./dist/index.cjs",
-      "browser": "./dist/index.min.js"
+      "require": "./dist/index.cjs"
+    },
+    "./schedule": {
+      "types": "./dist/entries/schedule.d.ts",
+      "import": "./dist/schedule.js",
+      "require": "./dist/schedule.cjs"
+    },
+    "./orchestration": {
+      "types": "./dist/entries/orchestration.d.ts",
+      "import": "./dist/orchestration.js",
+      "require": "./dist/orchestration.cjs"
+    },
+    "./metrics": {
+      "types": "./dist/entries/metrics.d.ts",
+      "import": "./dist/metrics.js",
+      "require": "./dist/metrics.cjs"
+    },
+    "./schema": {
+      "types": "./dist/entries/schema.d.ts",
+      "import": "./dist/schema.js",
+      "require": "./dist/schema.cjs"
+    },
+    "./cloud": {
+      "types": "./dist/entries/cloud.d.ts",
+      "import": "./dist/cloud.js",
+      "require": "./dist/cloud.cjs"
     }
   },
   "bugs": {
@@ -41,6 +65,8 @@
   "files": [
     "dist/**/*",
     "README.md",
+    "CHANGELOG.md",
+    "MIGRATION.md",
     "LICENSE"
   ],
   "homepage": "https://github.com/neuralline/cyre#readme",
@@ -55,11 +81,9 @@
   ],
   "license": "MIT",
   "scripts": {
-    "build:all": "bun run clean && bun run build:types && bun run build.ts",
-    "build": "bun run clean && bun run build:types && bun run build:esm",
+    "build:all": "bun run build.ts",
+    "build": "bun run build.ts",
     "build:types": "tsc --emitDeclarationOnly --outDir dist",
-    "build:esm": "bun build ./src/index.ts --outfile ./dist/index.js --format esm",
-    "build:cjs": "bun build ./src/index.ts --outfile ./dist/index.cjs --format cjs",
     "clean": "rm -rf dist",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -68,11 +92,19 @@
     "lint": "bun run typecheck",
     "benchmark": "tsx demo/benchmark.ts",
     "benchmark:speed": "tsx demo/speed-test-demo.ts",
+    "benchmark:v5": "tsx demo/v5-speed-demo.ts",
     "dev": "tsx scripts/cyre-server.ts",
-    "prepublishOnly": "pnpm test && pnpm run build:all",
-    "release": "npm publish --access public --registry https://registry.npmjs.org/"
+    "prepublishOnly": "pnpm test && pnpm run build",
+    "release": "npm publish --access public --registry https://registry.npmjs.org/",
+    "migrate:v5": "tsx scripts/migrate-v5.ts"
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/schedule.js",
+    "./dist/orchestration.js",
+    "./dist/cloud.js",
+    "./dist/*.cjs",
+    "./dist/chunks/*.js"
+  ],
   "type": "module",
   "types": "./dist/index.d.ts"
 }

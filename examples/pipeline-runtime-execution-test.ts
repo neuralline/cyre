@@ -1,7 +1,7 @@
 // example/pipeline-runtime-execution-test.ts
 // Test runtime pipeline execution with proper order and blocking logic
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import {processCall} from '../src/components/cyre-call'
 import {io} from '../src/context/state'
 import payloadState from '../src/context/payload-state'

@@ -1,7 +1,7 @@
 // examples/city-traffic-orchestration.ts
 // Comprehensive city traffic management system using Cyre orchestration
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import type {
   OrchestrationConfig,
   WorkflowStep,

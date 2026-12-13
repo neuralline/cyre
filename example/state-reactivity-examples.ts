@@ -1,7 +1,7 @@
 // examples/state-reactivity-examples.ts
 // Real-world examples of state reactivity features
 
-import {cyre} from '../src/app'
+import {cyre} from '../src/compat/v4'
 
 /*
 

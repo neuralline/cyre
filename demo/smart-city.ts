@@ -1,7 +1,7 @@
 // demo/smart-city.ts
 // Simple demo showing Cyre features with real-time feedback
 
-import {cyre, useBranch} from '../src'
+import {cyre, useBranch} from '../src/compat/v4'
 
 /*
 

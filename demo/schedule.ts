@@ -1,7 +1,7 @@
 // demo/schedule.ts
 // Complete example using only Cyre's ecosystem - no external timers!
 
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 
 /*
 

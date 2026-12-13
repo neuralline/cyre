@@ -1,7 +1,7 @@
 // demo/silent-failure-scenarios.ts
 // Testing potential silent failure scenarios in Cyre
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 /*
 

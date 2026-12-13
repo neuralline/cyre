@@ -9,7 +9,7 @@
 // past. Buffer collapses a burst of scans into one manifest instead of
 // firing a handler per scan.
 
-import {cyre} from 'cyre'
+import {cyre} from 'cyre/compat'
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 

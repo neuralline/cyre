@@ -2,7 +2,7 @@
 // Location: examples/debounce-examples.ts
 // COMPREHENSIVE debounce validation covering all edge cases and test scenarios
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 /*
 

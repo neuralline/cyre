@@ -2,7 +2,7 @@
 // Comprehensive schema testing for efficiency, speed, memory, and errors
 
 import {performance} from 'perf_hooks'
-import {schema} from '../src'
+import {schema} from '../src/compat/v4'
 // Import memory optimization
 import {
   optimizedSchemaCache,

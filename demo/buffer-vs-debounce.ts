@@ -1,7 +1,7 @@
 // demo/buffer-vs-debounce.ts
 // Buffer vs debounce side by side, including what gets saved to req/res
 
-import {cyre} from '../src/index'
+import {cyre} from '../src/compat/v4'
 
 interface TestResult {
   name: string

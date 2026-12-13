@@ -2,7 +2,7 @@
 // Real CYRE HTTP Server using actual CYRE library
 
 import {createServer} from 'http'
-import {cyre} from '../src' // Your real CYRE import
+import {cyre} from '../src/compat/v4' // Your real CYRE import
 
 /*
 

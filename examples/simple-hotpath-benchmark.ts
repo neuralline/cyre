@@ -1,7 +1,7 @@
 // examples/simple-hotpath-benchmark.ts
 // Simple benchmark for cyre .call to .on handler execution hotpath
 
-import cyre from '../src/index'
+import cyre from '../src/compat/v4'
 
 /**
  * SIMPLE HOTPATH BENCHMARK

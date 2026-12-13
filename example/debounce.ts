@@ -1,5 +1,5 @@
 // example/debounce-advanced.ts
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import TimeKeeper from '../src/components/cyre-timekeeper'
 
 async function testAdvancedDebounce() {

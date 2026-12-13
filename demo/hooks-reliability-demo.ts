@@ -2,7 +2,7 @@
 // Comprehensive hooks reliability testing across different branch depths
 // Tests all hook combinations with realistic failure scenarios and performance metrics
 
-import {cyre, useCyre, useGroup, useCollective, useBranch} from '../src'
+import {cyre, useCyre, useGroup, useCollective, useBranch} from '../src/compat/v4'
 
 /*
 

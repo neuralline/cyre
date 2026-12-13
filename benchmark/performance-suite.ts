@@ -1,7 +1,7 @@
 // benchmark/performance-suite.ts
 // Comprehensive Cyre performance profiling suite - Pure functional approach
 
-import {cyre} from '../src/index'
+import {cyre} from '../src/compat/v4'
 import {performance} from 'perf_hooks'
 
 interface BenchmarkResult {

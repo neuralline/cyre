@@ -1,7 +1,7 @@
 // demo/throttle-detectchanges-speed-test.ts
 // Performance test to determine if throttle + detectChanges configuration makes Cyre actions faster
 
-import cyre from '../src'
+import cyre from '../src/compat/v4'
 
 /**
  * Test if throttle and detectChanges make Cyre actions faster

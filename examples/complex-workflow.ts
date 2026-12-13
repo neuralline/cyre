@@ -1,7 +1,7 @@
 // examples/complex-workflow.ts
 // Complex orchestration with error handling, retries, and conditions
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 // Setup e-commerce order processing channels
 cyre.action({id: 'order-received', payload: null})

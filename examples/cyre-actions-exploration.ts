@@ -1,7 +1,7 @@
 // examples/cyre-actions-exploration.ts
 // Comprehensive exploration of cyreActions and data-definitions integration
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import {CyreActions} from '../src/components/cyre-actions'
 import {dataDefinitions} from '../src/schema/data-definitions'
 import {io} from '../src/context/state'

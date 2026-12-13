@@ -24,7 +24,7 @@
 // demo.ts already proved works - here it's used for something a real
 // system would actually want: a 'warning' incident gets paged and stops
 // there, a 'critical' incident continues on to an automated rollback.
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 

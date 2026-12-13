@@ -2,7 +2,48 @@
 
 import type {IO, ChannelOperator} from '../types/core'
 import {dataDefinitions} from './data-definitions'
-import {talentOperators, type TalentFunction} from './talent-definitions' // Import the Map and type
+import {
+  talentOperators,
+  STOP,
+  isStop,
+  type TalentFunction,
+  type TalentResult
+} from './talent-definitions' // Import the Map and type
+
+const V4_TALENT_FIELDS = [
+  'schema',
+  'required',
+  'condition',
+  'selector',
+  'transform',
+  'detectChanges'
+] as const
+
+/**
+ * Wrap one pipe operator as a TalentFunction. Done once per channel at
+ * registration; the call path only runs the returned closure.
+ */
+const compileOperator = (op: any, index: number): TalentFunction => {
+  // built-in operators carry their own compiled form
+  if (typeof op.talent === 'function') return op.talent
+  const label = op.opName ? `${op.opName} (pipe[${index}])` : `pipe[${index}]`
+  return (action, payload): TalentResult => {
+    try {
+      const next = op(payload, action)
+      if (isStop(next)) {
+        return next[STOP] === 'skip'
+          ? {ok: false, error: next.reason, blocking: true, skipped: true}
+          : {ok: false, error: next.reason}
+      }
+      return {ok: true, data: next}
+    } catch (error) {
+      return {
+        ok: false,
+        error: `${label} threw: ${error instanceof Error ? error.message : String(error)}`
+      }
+    }
+  }
+}
 
 export const compileAction = (
   action: Partial<IO>
@@ -98,7 +139,18 @@ export const compileAction = (
   // RUST-STYLE OPTIMIZATION: Pre-compile function references into _pipeline
   let compiledPipeline: TalentFunction[] | undefined
 
-  if (processingPipeline.length > 0) {
+  // v5 pipe: an explicit, ordered operator list. It replaces the talent
+  // fields - mixing the two would make the order ambiguous again.
+  if (Array.isArray(compiledAction.pipe) && compiledAction.pipe.length > 0) {
+    const mixed = V4_TALENT_FIELDS.filter(field => (action as any)[field] !== undefined)
+    if (mixed.length > 0) {
+      errors.push(
+        `pipe cannot be combined with ${mixed.join(', ')} - move them into pipe (schema(s), required(), when(fn), select(fn), map(fn), distinct())`
+      )
+    }
+    compiledPipeline = compiledAction.pipe.map(compileOperator)
+    hasProcessing = true
+  } else if (processingPipeline.length > 0) {
     // Pre-compile function references for maximum hot path performance
     compiledPipeline = processingPipeline.map(talentName => {
       const talentFn = talentOperators.get(talentName)
@@ -110,7 +162,14 @@ export const compileAction = (
     })
   }
 
-  const hasFastPath = !hasProtections && !hasProcessing && !hasScheduling
+  // v5 extras: retry/concurrency wrap the execution, so they leave the
+  // fast path. timeout is the v5 name of dispatchTimeout.
+  const hasExtras = Boolean(compiledAction.retry || compiledAction.concurrency)
+  if (compiledAction.timeout !== undefined && compiledAction.dispatchTimeout === undefined) {
+    compiledAction.dispatchTimeout = compiledAction.timeout
+  }
+
+  const hasFastPath = !hasProtections && !hasProcessing && !hasScheduling && !hasExtras
 
   // keepPayload/history resolved once here, not read as action.keepPayload
   // on every dispatch - default true (unset or anything but literal
@@ -131,6 +190,7 @@ export const compileAction = (
     _keepPayload: keepPayload,
     _history: historyLimit,
     _isState: compiledAction.state === true,
+    _hasExtras: hasExtras,
     _pipeline: compiledPipeline // Now contains function references, not strings
   })
 
@@ -143,7 +203,7 @@ export const compileAction = (
 }
 
 // Enhanced executePipeline with function reference optimization
-export const executePipeline = (action: IO, payload: any) => {
+export const executePipeline = (action: IO, payload: any): TalentResult => {
   // Ultra-fast path: No processing needed
   if (!action._pipeline?.length) {
     return {ok: true, data: payload}
@@ -159,13 +219,14 @@ export const executePipeline = (action: IO, payload: any) => {
   }
 
   if (functionCount === 2) {
-    // Dual talent - unrolled loop
+    // Dual talent - unrolled loop. A talent's output is passed on as it
+    // is, including undefined: a selector/transform that returns undefined
+    // used to be read as "no change" and the ORIGINAL payload went through
+    // instead - the handler got the whole object it was supposed to have
+    // been narrowed away from.
     const result1 = functions[0](action, payload)
     if (!result1.ok) return result1
-    return functions[1](
-      action,
-      result1.data !== undefined ? result1.data : payload
-    )
+    return functions[1](action, result1.data)
   }
 
   // General case - optimized loop with function references
@@ -178,13 +239,12 @@ export const executePipeline = (action: IO, payload: any) => {
       return {
         ok: false,
         error: result.error || `Talent failed at position ${i}`,
-        blocking: result.blocking
+        blocking: result.blocking,
+        skipped: result.skipped
       }
     }
 
-    if (result.data !== undefined) {
-      currentData = result.data
-    }
+    currentData = result.data
   }
 
   return {ok: true, data: currentData}
@@ -218,6 +278,27 @@ const validateCrossRules = (
   ) {
     errors.push(
       'throttle and debounce cannot both be active (choose one based on use case)'
+    )
+  }
+
+  // buffer is collected by its own branch in call(), which is only reached
+  // when neither throttle nor debounce is set - combined with either one
+  // it registered fine and then never buffered anything
+  const hasBuffer =
+    action.buffer !== undefined &&
+    (typeof action.buffer === 'number'
+      ? action.buffer > 0
+      : (action.buffer as any)?.window > 0)
+
+  if (hasBuffer && action.throttle && action.throttle > 0) {
+    errors.push(
+      'buffer and throttle cannot both be active (the throttle gate runs first and buffer would never collect)'
+    )
+  }
+
+  if (hasBuffer && action.debounce && action.debounce > 0) {
+    errors.push(
+      'buffer and debounce cannot both be active (debounce runs first and buffer would never collect)'
     )
   }
 

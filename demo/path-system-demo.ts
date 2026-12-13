@@ -14,7 +14,7 @@
 //
 // Every check below self-reports what actually happened against whatever
 // build you run it on - read the ✅/❌/ℹ️ lines to get the real answer.
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 import {pathPlugin} from '../src/schema/path-plugin'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))

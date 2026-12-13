@@ -1,7 +1,7 @@
 // examples/debug-orchestrations.ts
 // Simple test to debug system orchestrations
 
-import {cyre, orchestration} from '../src'
+import {cyre, orchestration} from '../src/compat/v4'
 
 /*
 

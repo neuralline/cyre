@@ -15,7 +15,7 @@
 // All channels are registered up front and cyre.lock()'d before any
 // benchmark runs, following this project's own demo convention (see
 // claude/cyre-codebase-analysis.md Update 3).
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 import {fast, memoize, object, number} from '../src/schema/cyre-schema'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))

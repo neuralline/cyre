@@ -2,7 +2,8 @@
 // O(1) talent execution with hot path optimization
 
 import type {IO} from '../types/core'
-import payloadState from '../context/payload-state'
+import payloadState, {fastEquals} from '../context/payload-state'
+import {operatorState} from '../context/operator-state'
 
 /*
 
@@ -22,6 +23,9 @@ export interface TalentResult {
   data?: any
   error?: string
   blocking?: boolean
+  // The call was deliberately not run (condition not met, nothing changed)
+  // as opposed to failing validation - surfaces as status: 'skipped'
+  skipped?: boolean
   suggestions?: string[]
 }
 
@@ -107,7 +111,15 @@ export const talentOperators = new Map<string, TalentFunction>([
         }
       }
 
-      if (typeof payload === 'object' && Object.keys(payload).length === 0) {
+      // Only a PLAIN object can be "empty". Object.keys() is also [] for a
+      // Date, Map, Set or class instance, which made a perfectly good
+      // `new Date()` payload fail with "received empty object".
+      const proto =
+        typeof payload === 'object' ? Object.getPrototypeOf(payload) : undefined
+      if (
+        (proto === Object.prototype || proto === null) &&
+        Object.keys(payload).length === 0
+      ) {
         return {
           ok: false,
           error: 'Payload is required but received empty object',
@@ -152,7 +164,8 @@ export const talentOperators = new Map<string, TalentFunction>([
           return {
             ok: false,
             error: 'Condition not met - execution blocked',
-            blocking: true
+            blocking: true,
+            skipped: true
           }
         }
 
@@ -213,14 +226,21 @@ export const talentOperators = new Map<string, TalentFunction>([
       }
 
       try {
-        // Use the built-in hasChanged method from payload-state
-        const hasChanges = payloadState.hasChanged(action.id, payload)
+        // A comparator function decides for itself; `true` uses
+        // payload-state's deep comparison against the previous request
+        const hasChanges =
+          typeof action.detectChanges === 'function'
+            ? Boolean(
+                action.detectChanges(payloadState.getReq(action.id), payload)
+              )
+            : payloadState.hasChanged(action.id, payload)
 
         if (!hasChanges) {
           return {
             ok: false,
             error: 'No changes detected - execution blocked',
-            blocking: true
+            blocking: true,
+            skipped: true
           }
         }
 
@@ -232,3 +252,208 @@ export const talentOperators = new Map<string, TalentFunction>([
     }
   ]
 ])
+
+/*
+
+      C.Y.R.E - P.I.P.E - O.P.E.R.A.T.O.R.S  (v5)
+
+      Talents as an ordered list: `pipe: [schema(s), when(fn), distinct()]`.
+      An operator is a plain synchronous function
+        (payload, channel) => next | SKIP | FAIL | skip(reason) | fail(reason)
+      Any other return value - undefined included - is the next payload.
+      compile-pipeline.ts turns each operator into a TalentFunction once,
+      at channel() time, so the call path stays a flat loop.
+
+*/
+
+/** Marks an operator result that stops the call */
+export const STOP: unique symbol = Symbol('cyre.stop')
+
+export interface StopSignal {
+  readonly [STOP]: 'skip' | 'fail'
+  readonly reason: string
+}
+
+/** Stop the call with status 'skipped' */
+export const SKIP: StopSignal = Object.freeze({[STOP]: 'skip', reason: 'Skipped by operator'} as const)
+/** Stop the call with status 'failed' */
+export const FAIL: StopSignal = Object.freeze({[STOP]: 'fail', reason: 'Failed by operator'} as const)
+
+/** SKIP with your own message */
+export const skip = (reason: string): StopSignal =>
+  Object.freeze({[STOP]: 'skip', reason} as const)
+/** FAIL with your own message */
+export const fail = (reason: string): StopSignal =>
+  Object.freeze({[STOP]: 'fail', reason} as const)
+
+export const isStop = (value: any): value is StopSignal =>
+  value !== null && typeof value === 'object' && value[STOP] !== undefined
+
+type Op = ((payload: any, channel: IO) => any) & {
+  /** compile flag: operator reads the stored previous payload */
+  readonly needsPrev?: boolean
+  /** operator name, for registration messages */
+  readonly opName?: string
+  /** pre-compiled TalentFunction: compile-pipeline uses it directly and
+   *  skips the generic adapter (one call fewer per operator per call) */
+  readonly talent?: TalentFunction
+}
+
+const named = <T extends (payload: any, channel: IO) => any>(
+  opName: string,
+  fn: T,
+  extra: Record<string, unknown> = {}
+): Op => Object.assign(fn, {opName, ...extra}) as Op
+
+/**
+ * Validate with a cyre/schema validator, a boolean predicate, or any
+ * function returning {ok, data?, errors?}. Passes the validated data on.
+ */
+export const schema = (validator: (payload: any) => any): Op =>
+  named('schema', (payload: any) => {
+    const result = validator(payload)
+    if (typeof result === 'boolean') {
+      return result ? payload : fail('Schema validation failed')
+    }
+    if (result && typeof result === 'object' && 'ok' in result) {
+      if (!result.ok) {
+        return fail(`Schema failed: ${result.errors?.join(', ') || 'Invalid data'}`)
+      }
+      return result.data !== undefined ? result.data : payload
+    }
+    return payload
+  })
+
+/** Fail on undefined, null, '', [] and {} (Date, Map, Set pass) */
+export const required = (): Op =>
+  named('required', (payload: any) => {
+    if (payload === undefined || payload === null) {
+      return fail('Payload is required but received undefined/null')
+    }
+    if (typeof payload === 'string' && payload.length === 0) {
+      return fail('Payload is required but received empty string')
+    }
+    if (Array.isArray(payload) && payload.length === 0) {
+      return fail('Payload is required but received empty array')
+    }
+    if (typeof payload === 'object') {
+      const proto = Object.getPrototypeOf(payload)
+      if ((proto === Object.prototype || proto === null) && Object.keys(payload).length === 0) {
+        return fail('Payload is required but received empty object')
+      }
+    }
+    return payload
+  })
+
+/** Continue only when the predicate is true; otherwise 'skipped' */
+const WHEN_SKIPPED: TalentResult = Object.freeze({
+  ok: false,
+  error: 'Condition not met - execution skipped',
+  blocking: true,
+  skipped: true
+})
+
+const threw = (name: string, error: unknown): TalentResult => ({
+  ok: false,
+  error: `${name} threw: ${error instanceof Error ? error.message : String(error)}`
+})
+
+export const when = (predicate: (payload: any) => boolean): Op =>
+  named(
+    'when',
+    (payload: any) => (predicate(payload) ? payload : skip('Condition not met - execution skipped')),
+    {
+      talent: (_action: IO, payload: any): TalentResult => {
+        try {
+          return predicate(payload) ? {ok: true, data: payload} : WHEN_SKIPPED
+        } catch (error) {
+          return threw('when', error)
+        }
+      }
+    }
+  )
+
+/** Narrow the payload. Whatever the selector returns is passed on */
+export const select = (selector: (payload: any) => any): Op => {
+  const talent: TalentFunction = (_action, payload) => {
+    try {
+      return {ok: true, data: selector(payload)}
+    } catch (error) {
+      return threw('select', error)
+    }
+  }
+  return named('select', (payload: any) => selector(payload), {talent})
+}
+
+/** Reshape the payload. Whatever the mapper returns is passed on */
+export const map = (mapper: (payload: any) => any): Op => {
+  const talent: TalentFunction = (_action, payload) => {
+    try {
+      return {ok: true, data: mapper(payload)}
+    } catch (error) {
+      return threw('map', error)
+    }
+  }
+  return named('map', (payload: any) => mapper(payload), {talent})
+}
+
+/** Side effect only; the payload passes on unchanged */
+export const tap = (effect: (payload: any) => void): Op => {
+  const talent: TalentFunction = (_action, payload) => {
+    try {
+      effect(payload)
+      return {ok: true, data: payload}
+    } catch (error) {
+      return threw('tap', error)
+    }
+  }
+  return named(
+    'tap',
+    (payload: any) => {
+      effect(payload)
+      return payload
+    },
+    {talent}
+  )
+}
+
+const shallowEqual = (a: any, b: any): boolean => {
+  if (Object.is(a, b)) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  const keysA = Object.keys(a)
+  if (keysA.length !== Object.keys(b).length) return false
+  for (const key of keysA) {
+    if (!Object.is(a[key], b[key])) return false
+  }
+  return true
+}
+
+export interface DistinctOptions {
+  /** compare by value up to 8 levels (default true); false: one level */
+  deep?: boolean
+  /** your own comparison: return true when the two payloads are the same */
+  equals?: (previous: any, next: any) => boolean
+}
+
+/**
+ * Skip the call when the payload equals the last value this operator let
+ * through on this channel. It remembers the value at its own position in
+ * the pipe (context/operator-state.ts), so operators after it - a map()
+ * that adds a timestamp - do not defeat it, and keepPayload: false is fine.
+ */
+export const distinct = (options: DistinctOptions = {}): Op => {
+  const key = operatorState.newKey()
+  const same = options.equals
+    ? options.equals
+    : options.deep === false
+      ? shallowEqual
+      : (a: any, b: any) => fastEquals(a, b)
+  return named('distinct', (payload: any, channel: IO) => {
+    const last = operatorState.get(channel.id, key)
+    if (last && same(last.value, payload)) {
+      return skip('No changes detected - execution skipped')
+    }
+    operatorState.set(channel.id, key, payload)
+    return payload
+  })
+}

@@ -1,7 +1,7 @@
 // examples/basic-orchestration.ts
 // Basic orchestration usage example
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 
 // Setup channels
 cyre.action({id: 'sensor-data', payload: null})

@@ -13,7 +13,7 @@
 // consumer needs; the rest of this file is just proving the override
 // actually took effect end-to-end, the same way claude/calendar-scheduling-
 // demo.ts reaches into TimeKeeper/cyre-calendar.ts directly for its checks.
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 import {metricsState} from '../src/context/metrics-state'
 
 // =============================================================================

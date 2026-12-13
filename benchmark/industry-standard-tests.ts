@@ -1,7 +1,7 @@
 // benchmark/industry-standard-tests.ts
 // Industry-standard performance benchmarks for CYRE
 
-import {cyre, log} from '../src'
+import {cyre, log} from '../src/compat/v4'
 
 /*
     CYRE Industry-Standard Performance Test Suite

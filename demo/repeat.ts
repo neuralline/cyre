@@ -1,5 +1,5 @@
 // demo/repeat.ts
-import cyre, {log} from '../src'
+import cyre, {log} from '../src/compat/v4'
 
 cyre.action({id: 'repeat 10', repeat: 10, interval: 1000})
 cyre.on('repeat 10', payload => {

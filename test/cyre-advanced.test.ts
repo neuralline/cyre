@@ -6,24 +6,38 @@ import {
   beforeEach,
   afterEach,
   vi,
-  beforeAll
+  beforeAll,
+  afterAll
 } from 'vitest'
-import {cyre, useBranch, useCollective, useCyre, useGroup} from '../src/index'
-import type {CyreResponse, ActionPayload} from '../src/types/core'
+import {
+  Cyre,
+  cyre,
+  useBranch,
+  useCyre,
+  schema,
+  required,
+  type CyreControl
+} from '../src/index'
 
 describe('Cyre Advanced Features', () => {
+  let control: CyreControl
+
   beforeAll(async () => {
-    await cyre.init()
+    const init = await Cyre.init()
+    control = init.control!
   })
 
-  beforeEach(async () => {
-    cyre.clear()
-    await cyre.init()
+  afterAll(() => {
+    control.shutdown()
+  })
+
+  beforeEach(() => {
+    control.reset()
   })
 
   afterEach(() => {
     vi.clearAllTimers()
-    cyre.clear()
+    control.reset()
   })
 
   describe('Branch System', () => {
@@ -31,38 +45,34 @@ describe('Cyre Advanced Features', () => {
       const branch = useBranch(cyre, {id: 'test-branch'})
 
       expect(branch).toBeTruthy()
+      if (!branch) return
       expect(branch.id).toBe('test-branch')
       expect(branch.path()).toBe('test-branch')
-      expect(typeof branch.action).toBe('function')
+      expect(typeof branch.channel).toBe('function')
       expect(typeof branch.on).toBe('function')
       expect(typeof branch.call).toBe('function')
     })
 
-    it('should handle branch action registration', () => {
+    it('should handle branch channel registration', () => {
       const branch = useBranch(cyre, {id: 'feature-branch'})
+      if (!branch) throw new Error('branch creation failed')
 
-      const result = branch.action({
+      const result = branch.channel({
         id: 'local-action',
         payload: {data: 'branch-specific'}
       })
 
       expect(result.ok).toBe(true)
-      expect(result.message).toContain('Action')
+      expect(result.message).toContain('registered')
     })
 
     it('should reach branch channels from main cyre via their full path', async () => {
-      // NOTE: this used to be named "should isolate branch channels from
-      // main cyre" while asserting the opposite (mainResult.ok === true) -
-      // useBranch() registers its channels as regular top-level cyre
-      // channels under a "<branchPath>/<localId>" id (see useBranch.ts),
-      // it does not sandbox them. Calling that full id from the main cyre
-      // instance is expected to work; this test now documents that
-      // correctly instead of contradicting its own name.
       const branch = useBranch(cyre, {id: 'isolated-branch'})
+      if (!branch) throw new Error('branch creation failed')
       const handler = vi.fn()
 
       // Register in branch
-      branch.action({id: 'isolated-action'})
+      branch.channel({id: 'isolated-action'})
       branch.on('isolated-action', handler)
 
       // Call from branch should work
@@ -81,7 +91,9 @@ describe('Cyre Advanced Features', () => {
 
     it('should support hierarchical branch paths', () => {
       const parentBranch = useBranch(cyre, {id: 'parent'})
+      if (!parentBranch) throw new Error('parent branch creation failed')
       const childBranch = useBranch(parentBranch, {id: 'child'})
+      if (!childBranch) throw new Error('child branch creation failed')
 
       expect(parentBranch.path()).toBe('parent')
       expect(childBranch.path()).toBe('parent/child')
@@ -89,143 +101,28 @@ describe('Cyre Advanced Features', () => {
 
     it('should handle branch destruction', () => {
       const branch = useBranch(cyre, {id: 'disposable-branch'})
+      if (!branch) throw new Error('branch creation failed')
 
-      branch.action({id: 'temp-action'})
+      branch.channel({id: 'temp-action'})
 
       const destroyed = branch.destroy()
       expect(destroyed).toBe(true)
-      // Branch isActive() returns true for immediate response (async cleanup continues)
-      expect(branch.isActive()).toBe(true)
+      // v5: destroy() is synchronous - the branch is gone when it returns
+      expect(branch.isActive()).toBe(false)
     })
 
     it('should provide branch statistics', () => {
       const branch = useBranch(cyre, {id: 'stats-branch'})
+      if (!branch) throw new Error('branch creation failed')
 
-      branch.action({id: 'action1'})
-      branch.action({id: 'action2'})
+      branch.channel({id: 'action1'})
+      branch.channel({id: 'action2'})
 
       const stats = branch.getStats()
       expect(stats).toHaveProperty('id', 'stats-branch')
       expect(stats).toHaveProperty('path', 'stats-branch')
       expect(stats).toHaveProperty('channelCount')
       expect(stats).toHaveProperty('depth', 1)
-    })
-  })
-
-  describe('Collective Intelligence System', () => {
-    it('should create collective with basic configuration', () => {
-      const collective = useCollective('test-collective', {
-        type: 'collaboration',
-        maxParticipants: 10
-      })
-
-      expect(collective).toBeTruthy()
-      expect(collective.id).toBe('test-collective')
-      expect(collective.config.maxParticipants).toBe(10)
-      expect(typeof collective.join).toBe('function')
-      expect(typeof collective.leave).toBe('function')
-    })
-
-    it('should handle participant management', async () => {
-      const collective = useCollective('participant-test', {
-        maxParticipants: 5
-      })
-
-      // Join participants
-      const result1 = await collective.join('user1', 'member', {
-        skill: 'coding'
-      })
-      const result2 = await collective.join('user2', 'moderator', {
-        skill: 'design'
-      })
-
-      expect(result1.success).toBe(true)
-      expect(result2.success).toBe(true)
-
-      // Check participants
-      const participants = collective.getParticipants()
-      expect(participants).toHaveLength(2)
-      expect(participants[0].id).toBe('user1')
-      expect(participants[1].role).toBe('moderator')
-    })
-
-    it('should broadcast messages to participants', async () => {
-      const collective = useCollective('broadcast-test')
-
-      await collective.join('user1')
-      await collective.join('user2')
-
-      const result = await collective.broadcast({
-        type: 'announcement',
-        message: 'Hello everyone!'
-      })
-
-      expect(result.success).toBe(true)
-      expect(result.data).toHaveProperty('sent', 2)
-    })
-
-    it('should handle shared state management', async () => {
-      const collective = useCollective('state-test', {
-        sharedState: ['config', 'progress']
-      })
-
-      const updateResult = await collective.updateSharedState('progress', 75)
-      expect(updateResult.success).toBe(true)
-
-      const progress = collective.getSharedState('progress')
-      expect(progress).toBe(75)
-    })
-
-    it('should support voting and consensus', async () => {
-      const collective = useCollective('voting-test', {
-        consensus: 'majority'
-      })
-
-      await collective.join('voter1')
-      await collective.join('voter2')
-      await collective.join('voter3')
-
-      // Create proposal
-      const proposal = await collective.propose({
-        type: 'feature-request',
-        description: 'Add dark mode'
-      })
-
-      expect(proposal.success).toBe(true)
-      const proposalId = proposal.data.proposalId
-
-      // Cast votes
-      await collective.vote(proposalId, 'yes', 'voter1')
-      await collective.vote(proposalId, 'yes', 'voter2')
-      await collective.vote(proposalId, 'no', 'voter3')
-
-      // Check consensus
-      const consensus = await collective.getConsensus(proposalId)
-      expect(consensus.success).toBe(true)
-      expect(consensus.consensus?.achieved).toBe(true)
-      expect(consensus.consensus?.result).toBe('yes')
-    })
-
-    it('should distribute work among participants', async () => {
-      const collective = useCollective('work-test', {
-        workDistribution: 'skill-based'
-      })
-
-      await collective.join('dev1', 'member', {
-        capabilities: ['javascript', 'react']
-      })
-      await collective.join('dev2', 'member', {
-        capabilities: ['python', 'django']
-      })
-
-      const work = [
-        {id: 'task1', requiredSkills: ['javascript']},
-        {id: 'task2', requiredSkills: ['python']}
-      ]
-
-      const distribution = await collective.distributeWork(work)
-      expect(distribution.success).toBe(true)
-      expect(distribution.distribution?.assigned).toBeTruthy()
     })
   })
 
@@ -255,6 +152,7 @@ describe('Cyre Advanced Features', () => {
 
     it('should work with branch instances', () => {
       const branch = useBranch(cyre, {id: 'hook-branch'})
+      if (!branch) throw new Error('branch creation failed')
       const hook = useCyre(branch, {
         id: 'branch-hook',
         debounce: 500
@@ -282,69 +180,6 @@ describe('Cyre Advanced Features', () => {
     })
   })
 
-  describe('useGroup Hook System', () => {
-    it('should coordinate multiple channels', async () => {
-      // Create individual channels first
-      const hook1 = useCyre(cyre, {id: 'group-channel-1'})
-      const hook2 = useCyre(cyre, {id: 'group-channel-2'})
-
-      const handler1 = vi.fn().mockReturnValue('result1')
-      const handler2 = vi.fn().mockReturnValue('result2')
-
-      hook1.on(handler1)
-      hook2.on(handler2)
-
-      // Group them
-      const group = useGroup([hook1, hook2], {
-        name: 'test-group',
-        strategy: 'parallel'
-      })
-
-      const result = await group.call({test: 'data'})
-
-      expect(result.ok).toBe(true)
-      expect(handler1).toHaveBeenCalledWith({test: 'data'})
-      expect(handler2).toHaveBeenCalledWith({test: 'data'})
-    })
-
-    it('should handle sequential execution', async () => {
-      const executionOrder: number[] = []
-
-      const hook1 = useCyre(cyre, {id: 'seq-channel-1'})
-      const hook2 = useCyre(cyre, {id: 'seq-channel-2'})
-
-      hook1.on(() => {
-        executionOrder.push(1)
-        return 'first'
-      })
-      hook2.on(() => {
-        executionOrder.push(2)
-        return 'second'
-      })
-
-      const group = useGroup([hook1, hook2], {
-        strategy: 'sequential'
-      })
-
-      const result = await group.call()
-
-      expect(result.ok).toBe(true)
-      expect(executionOrder).toEqual([1, 2])
-    })
-
-    it('should provide group statistics', () => {
-      const hook1 = useCyre(cyre, {id: 'stats-channel-1'})
-      const hook2 = useCyre(cyre, {id: 'stats-channel-2'})
-
-      const group = useGroup([hook1, hook2])
-
-      const stats = group.getStats()
-      expect(stats.channelCount).toBe(2)
-      expect(stats).toHaveProperty('totalExecutions')
-      expect(stats).toHaveProperty('successRate')
-    })
-  })
-
   describe('TimeKeeper System', () => {
     beforeEach(() => {
       vi.useFakeTimers()
@@ -357,7 +192,7 @@ describe('Cyre Advanced Features', () => {
     it('should handle scheduled execution', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'scheduled-action',
         interval: 1000,
         repeat: 3,
@@ -378,7 +213,7 @@ describe('Cyre Advanced Features', () => {
     it('should handle infinite repeats', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'infinite-action',
         interval: 100,
         repeat: true
@@ -407,10 +242,9 @@ describe('Cyre Advanced Features', () => {
 
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'schema-validation',
-        schema: mockValidator,
-        required: true
+        pipe: [required(), schema(mockValidator)]
       })
       cyre.on('schema-validation', handler)
 
@@ -439,9 +273,9 @@ describe('Cyre Advanced Features', () => {
 
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'transform-schema',
-        schema: transformingValidator
+        pipe: [schema(transformingValidator)]
       })
       cyre.on('transform-schema', handler)
 
@@ -477,7 +311,7 @@ describe('Cyre Advanced Features', () => {
     it('should buffer calls within window', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'buffered-action',
         buffer: {window: 1000, strategy: 'append'}
       })
@@ -506,7 +340,7 @@ describe('Cyre Advanced Features', () => {
     it('should handle different buffer strategies', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'overwrite-buffer',
         buffer: {window: 500, strategy: 'overwrite'}
       })
@@ -535,7 +369,7 @@ describe('Cyre Advanced Features', () => {
       })
       const handler2 = vi.fn().mockReturnValue('success')
 
-      cyre.action({
+      cyre.channel({
         id: 'multi-error-test',
         dispatch: 'parallel',
         errorStrategy: 'continue'
@@ -554,7 +388,7 @@ describe('Cyre Advanced Features', () => {
 
     it('should handle system stress and breathing', async () => {
       // This would require access to internal metrics
-      const metrics = cyre.getMetrics()
+      const metrics = control.metrics() as any
       expect(metrics).toHaveProperty('system')
       expect(metrics.system).toHaveProperty('breathing')
     })
@@ -562,8 +396,8 @@ describe('Cyre Advanced Features', () => {
 
   describe('Performance and Optimization', () => {
     it('should detect fast path optimization', () => {
-      // Simple action without protections should use fast path
-      const result = cyre.action({
+      // Simple channel without protections should use fast path
+      const result = cyre.channel({
         id: 'fast-path-test'
       })
 
@@ -574,7 +408,7 @@ describe('Cyre Advanced Features', () => {
     it('should handle high-frequency calls efficiently', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'high-freq-test',
         throttle: 100
       })
@@ -602,9 +436,9 @@ describe('Cyre Advanced Features', () => {
       const results: string[] = []
 
       // Setup workflow steps
-      cyre.action({id: 'step1'})
-      cyre.action({id: 'step2'})
-      cyre.action({id: 'step3'})
+      cyre.channel({id: 'step1'})
+      cyre.channel({id: 'step2'})
+      cyre.channel({id: 'step3'})
 
       cyre.on('step1', async data => {
         results.push('step1')
@@ -633,7 +467,7 @@ describe('Cyre Advanced Features', () => {
     it('should maintain system health under load', async () => {
       // Create multiple channels and stress test
       for (let i = 0; i < 20; i++) {
-        cyre.action({id: `load-test-${i}`})
+        cyre.channel({id: `load-test-${i}`})
         cyre.on(`load-test-${i}`, () => `result-${i}`)
       }
 
@@ -649,8 +483,8 @@ describe('Cyre Advanced Features', () => {
       expect(results.every(r => r.ok)).toBe(true)
 
       // System should still be healthy
-      const status = cyre.status()
-      expect(typeof status).toBe('boolean')
+      const metrics = control.metrics() as any
+      expect(metrics.available).toBe(true)
     })
   })
 })

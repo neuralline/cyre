@@ -2,6 +2,8 @@
 
 # Comprehensive Guide to Cyre
 
+> **Written for Cyre v3/v4.** The concepts still apply, but the code uses the v4 API (`cyre.action`, talent fields, `{id, payload}` chaining, `cyre.lock()` freezing everything). For Cyre 5 see [CYRE-USAGE-GUIDE.md](CYRE-USAGE-GUIDE.md), [cyre-api-reference.md](cyre-api-reference.md) and [MIGRATION.md](../MIGRATION.md); the v4 API still runs as `cyre/compat`.
+
 <!-- @format -->
 
 ```sh

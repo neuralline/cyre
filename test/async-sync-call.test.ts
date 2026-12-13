@@ -1,9 +1,14 @@
 // test/async-sync-call.test.ts
 
-import {describe, it, expect, vi, beforeEach, afterEach} from 'vitest'
-import {cyre} from '../src/'
-
-cyre.init()
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  beforeEach,
+  afterAll
+} from 'vitest'
+import {Cyre, cyre, type CyreControl} from '../src/index'
 /*
 This test suite examines how Cyre handles different call patterns:
 
@@ -68,15 +73,25 @@ What we've learned from these tests will be very helpful for developers using Cy
 // Test different async/sync call patterns with proper payload handling
 
 describe('Cyre Async and Sync Call Patterns', () => {
+  let control: CyreControl
   let executionLog: string[]
 
+  beforeAll(() => {
+    control = Cyre.init().control!
+  })
+
   beforeEach(() => {
+    control.reset()
     executionLog = []
+  })
+
+  afterAll(async () => {
+    await control.shutdown()
   })
 
   it('should handle explicit async/await pattern correctly', async () => {
     // Register action and handler with proper payload structure
-    cyre.action({id: 'async-test'})
+    cyre.channel({id: 'async-test'})
 
     cyre.on('async-test', payload => {
       // Handle both payload structures for compatibility
@@ -106,7 +121,7 @@ describe('Cyre Async and Sync Call Patterns', () => {
     let thenWasCalled = false
 
     // Register action and handler
-    cyre.action({id: 'promise-test'})
+    cyre.channel({id: 'promise-test'})
 
     cyre.on('promise-test', payload => {
       const message = payload?.value || payload?.message || 'promise pattern'
@@ -140,7 +155,7 @@ describe('Cyre Async and Sync Call Patterns', () => {
 
   it('should handle fire-and-forget pattern correctly', async () => {
     // Register action and handler
-    cyre.action({id: 'fire-forget-test'})
+    cyre.channel({id: 'fire-forget-test'})
 
     cyre.on('fire-forget-test', payload => {
       const message =
@@ -168,7 +183,7 @@ describe('Cyre Async and Sync Call Patterns', () => {
     const executionOrder: string[] = []
 
     // Register action with a handler that takes some time
-    cyre.action({id: 'slow-test'})
+    cyre.channel({id: 'slow-test'})
 
     // NOTE ON TIMING: this test asserts real-timer ordering between the
     // handler's internal delay and the test's own delay - it previously
@@ -215,7 +230,7 @@ describe('Cyre Async and Sync Call Patterns', () => {
     let callCount = 0
 
     // Register action and handler
-    cyre.action({id: 'parallel-test'})
+    cyre.channel({id: 'parallel-test'})
 
     cyre.on('parallel-test', async payload => {
       callCount++
@@ -252,7 +267,7 @@ describe('Cyre Async and Sync Call Patterns', () => {
     const chainExecution: string[] = []
 
     // Register first action
-    cyre.action({id: 'chain-first'})
+    cyre.channel({id: 'chain-first'})
     cyre.on('chain-first', async payload => {
       chainExecution.push('chain-first')
       return {
@@ -263,7 +278,7 @@ describe('Cyre Async and Sync Call Patterns', () => {
     })
 
     // Register second action
-    cyre.action({id: 'chain-second'})
+    cyre.channel({id: 'chain-second'})
     cyre.on('chain-second', async payload => {
       // Try multiple possible payload structures
       const previousData =
@@ -277,7 +292,7 @@ describe('Cyre Async and Sync Call Patterns', () => {
     })
 
     // Register third action
-    cyre.action({id: 'chain-third'})
+    cyre.channel({id: 'chain-third'})
     cyre.on('chain-third', async payload => {
       const previousData =
         payload?.data || payload?.from || payload || 'unknown'
@@ -313,7 +328,7 @@ describe('Cyre Async and Sync Call Patterns', () => {
     const standardOrder: string[] = []
 
     // === CYRE BEHAVIOR ===
-    cyre.action({id: 'cyre-demo'})
+    cyre.channel({id: 'cyre-demo'})
     cyre.on('cyre-demo', async payload => {
       cyreOrder.push('Cyre handler started')
       await new Promise(resolve => setTimeout(resolve, 10))

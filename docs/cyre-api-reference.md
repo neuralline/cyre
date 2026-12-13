@@ -1,618 +1,293 @@
-# CYRE API Reference
+# Cyre API Reference (v5)
 
-## Overview
+Method-by-method reference for Cyre 5. For the reasoning behind the design see [v5-rfc.md](v5-rfc.md); for upgrading from v4 see [MIGRATION.md](../MIGRATION.md).
 
-CYRE is a sophisticated event management system that provides reactive networking with automatic protection mechanisms. This document details all available methods in the CYRE API.
+**Contents:** [Entry points](#entry-points) · [Cyre.init](#cyreinitsettings) · [Public handle](#public-handle-cyre-and-every-branch) · [Control handle](#control-handle) · [Channel configuration](#channel-configuration) · [Pipe operators](#pipe-operators) · [Responses](#responses) · [Chaining](#chaining-link) · [Hooks](#hooks) · [Subpath entries](#subpath-entries) · [Types](#types)
 
-## Core Methods
-
-### `cyre.init()`
-
-Initializes the CYRE system with default settings and activates the quantum breathing system.
-
-**Parameters:** None
-
-**Returns:**
+## Entry points
 
 ```typescript
-{
-  ok: boolean
-  payload: number
+import {Cyre, cyre, link, isLink, schema, required, when, select, map, tap, distinct, SKIP, FAIL, skip, fail} from 'cyre'
+import {useCyre, useBranch, useLog, log, LogLevel} from 'cyre'
+```
+
+| Export | What it is |
+|---|---|
+| `Cyre` | `{init, version}` - creates the instance |
+| `cyre` | public handle of the instance (root node) - import it anywhere |
+| `link`, `isLink` | `link(id, payload)` - the chain signal a handler returns; `isLink(value)` tells it from data |
+| `schema`, `required`, `when`, `select`, `map`, `tap`, `distinct` | built-in pipe operators |
+| `SKIP`, `FAIL`, `skip(reason)`, `fail(reason)` | stop signals for custom operators |
+| `useCyre`, `useBranch`, `useLog` | hooks (plain functions, not React-specific) |
+| `log` (alias `sensor`), `LogLevel` | the library's logger |
+
+## `Cyre.init(settings?)`
+
+```typescript
+const {ok, message, cyre, control} = Cyre.init({
+  breathing: {rates: {...}, stress: {...}, limits: {...}},
+  timing: {recuperation: 30000}
+})
+```
+
+- Synchronous. Starts the timer engine and the breathing system.
+- **The first call owns the instance** and receives `control`. Every later call returns `{ok: false, control: undefined}`, logs a warning and ignores its settings.
+- After `control.shutdown()` the next `Cyre.init()` creates a fresh instance and a new `control`. The old control handle answers every call with `ok: false`.
+- Before init, every call and registration returns `status: 'rejected'`.
+
+`settings` is optional; everything merges over defaults and out-of-range values are clamped with a warning. See the README's *Tuning breathing behavior* section for the full shape.
+
+## Public handle (`cyre` and every branch)
+
+The root `cyre` and every branch are **nodes** with the same methods. On a branch, a local id resolves to `<branch path>/<id>`; in `call`, `get`, `value`, `history`, `has` and `metrics`, an id containing `/` is used as an absolute path.
+
+### `channel(config | config[])`
+
+Register (or update) one or more channels on this node.
+
+```typescript
+cyre.channel({id: 'user/login', throttle: 500, pipe: [required(), distinct()]})
+cyre.channel([{id: 'project/load'}, {id: 'project/save', priority: {level: 'critical'}}])
+```
+
+Returns `{ok, message, payload}` (`payload` is the compiled channel, or the per-item results for an array). Refused when the node is locked, when the config uses a v4 field (`schema`, `required`, `condition`, `selector`, `transform`, `detectChanges`, `dispatchTimeout`, `path` - the message names the replacement), or when protections conflict (throttle + debounce, buffer + throttle, buffer + debounce).
+
+### `on(id, handler)`
+
+Subscribe a handler. Returns `{ok, message, unsubscribe}`; `unsubscribe()` removes only that handler and always works, even after a lock. The same function cannot be subscribed twice to one channel. Allowed on a soft-locked node; refused by a strict lock or `control.lock()`.
+
+### `call(id, payload?, options?)`
+
+Send to a channel. Always resolves with a [`CyreResponse`](#responses); never throws for expected outcomes.
+
+| Option | Effect |
+|---|---|
+| `timeout: ms` | the caller resolves with `status: 'failed'`, `error: 'timeout'` after `ms` |
+| `signal: AbortSignal` | aborting resolves the caller with `status: 'cancelled'` |
+
+A timeout or abort settles the caller; a handler that is already running is not interrupted. Without options the call takes the plain engine path (no extra promise or timer).
+
+### `get(id)` · `value(id)` · `history(id)` · `has(id)`
+
+| Method | Returns |
+|---|---|
+| `get(id)` | the channel's state record `{req, res, prevReq, metadata}` |
+| `value(id)` | the current value (`req`) - the typed read for a `state: true` channel |
+| `history(id)` | previous request payloads, newest first (`history: n` on the channel keeps more than one) |
+| `has(id)` | `true` when the channel is registered |
+
+### `forget(id)`
+
+Remove one of **this node's own** channels and every handler on it. Refused for a channel that belongs to another node, and once the node is locked. `control.forget(id)` removes any channel.
+
+### `branch(id, options?)`
+
+Create a child node. Refused once this node is locked (a branch is a registration on its parent). Returns the branch handle, or `false`.
+
+```typescript
+const editor = cyre.branch('editor')
+editor.channel({id: 'save'})              // registers editor/save
+await cyre.call('editor/save', doc)
+
+// held branch: registered on the first call into it
+const share = cyre.branch('share', {load: () => import('./share').then(m => m.setup(share))})
+```
+
+| Option | Default | Effect |
+|---|---|---|
+| `load: () => unknown` | - | runs once, on the first call to an unregistered id under the branch; it registers the branch's channels and handlers, then the call is taken |
+| `lockAfterLoad: boolean` | `true` | soft-lock the branch once `load()` finished |
+
+A branch also has:
+
+| Method | Effect |
+|---|---|
+| `id`, `path()` | its local id and full path (root `path()` is `''`) |
+| `load()` | run a held branch's loader now (prefetch); resolves `{ok, error?}` |
+| `isLoaded()` | `true` for a held branch whose loader finished, or a branch without one |
+| `destroy()` | remove the branch, its channels and its sub-branches (refused once the branch or its parent is locked) |
+
+`useBranch(node, {id})` creates the same branch and adds `isActive()` and `getStats()` (channel, subscriber, timer and child counts).
+
+### `lock(options?)` · `isLocked()`
+
+Lock this node. One-way: a public handle cannot unlock.
+
+| Option | Effect |
+|---|---|
+| none | **soft**: no new channels, `forget()` or child branches on this node; `on()` stays open |
+| `strict: true` | also refuse new `on()` handlers |
+| `deep: true` | also lock every existing sub-branch |
+
+Existing children are not affected unless `deep` is set: they keep registering until they lock themselves or `control.lock()` locks everything. Calls are never blocked by a lock.
+
+### `pause(id)` · `resume(id)`
+
+Pause or resume one timer (an `interval`/`delay` channel) in this node's subtree. The root can pause any channel, a branch only its own. Pausing everything is `control.pause()`.
+
+### `metrics(id?)`
+
+With an id: that channel's metrics (`executionCount`, `errorCount`, `hasFastPath`, `hasProtections`, `available`, ...). Without: `{path, channels: [...]}` for every channel of this node.
+
+## Control handle
+
+Returned once, by the first `Cyre.init()`. Keep it in the app shell.
+
+| Method | Effect |
+|---|---|
+| `lock(path?, options?)` | no path: lock **everything**, strictly (no channels, branches, forgets or handlers). With a path: lock that node (`{deep?, strict?}`) |
+| `unlock(path?)` | no path: unlock everything. With a path: that node |
+| `clear(id?, {keepWindows?})` | every channel (or one) back to its default payload; counters, throttle windows and `distinct()` memory reset; open debounce/buffer windows cancelled (their callers resolve `cancelled`) unless `keepWindows: true`. Channels, handlers and interval timers stay |
+| `reset()` | remove every channel, handler, branch, timer, lock and held loader; settings and the engine stay. Returns `{ok, removed}` |
+| `shutdown({exit?, code?})` | stop Cyre: everything `reset()` does, plus breathing and the timer engine. Ends the Node process only with `exit: true`. Retires this control handle |
+| `forget(id)` | remove any channel, ignoring locks |
+| `pause(id?)` / `resume(id?)` | a timer, schedule task, orchestration or cloud source by id - or, with no id, every user timer (the breathing timer keeps running) |
+| `configure(settings)` | merge new breathing/timing settings at runtime |
+| `onError(fn)` | receive every ERROR/CRITICAL event (handlers, timers, dispatch); returns an unsubscribe function |
+| `intercept({before?, after?})` | `before(id, payload)` returning `false` (or a response) stops the call with `status: 'rejected'`; `after(id, payload, response)` observes. Returns a remove function. Costs one boolean read per call while none is registered |
+| `metrics(id?)` | system metrics, or one channel's |
+| `logLevel(level)` | console threshold (`LogLevel.DEBUG` ... `LogLevel.CRITICAL`, default ERROR) |
+
+## Channel configuration
+
+```typescript
+interface ChannelConfig {
+  id: string                    // local to the node
+  payload?: any                 // default; control.clear() resets to it
+  description?: string
+  tags?: string[]
+  state?: boolean               // holds a value; call(id) with no payload re-sends it; callable with no subscriber
+
+  // protections (fixed order)
+  block?: boolean
+  throttle?: number             // ms between executions; excess calls resolve 'throttled'
+  debounce?: number             // ms; calls in a window share one result
+  maxWait?: number              // with debounce: flush after this long at most
+  buffer?: {window: number; strategy?: 'overwrite' | 'append'}
+  concurrency?: number | {limit: number; queue?: number}  // queue 0 (default) rejects at the limit
+  priority?: {level: 'critical' | 'high' | 'medium' | 'low' | 'background'}
+
+  // data pipeline - runs in the order written
+  pipe?: Operator[]
+
+  // scheduling
+  delay?: number
+  interval?: number
+  repeat?: number | true        // 0 never runs; true forever; interval requires repeat
+
+  // execution
+  dispatch?: 'parallel' | 'sequential' | 'race' | 'waterfall'  // 2+ handlers; default parallel
+  errorStrategy?: 'fail-fast' | 'continue'
+  collectResults?: 'first' | 'last' | 'all'
+  timeout?: number              // per execution, single- and multi-handler
+  retry?: {attempts: number; backoff?: number | ((attempt: number) => number)}
+  link?: string | ((result) => string | LinkSignal | undefined) | {to: string | fn; map?: (result) => any}
+                                // declared chain after a successful run (see Chaining)
+  intraLink?: true              // v4 chaining: a returned {id, payload} chains (default: link() only)
+
+  // held channel
+  load?: () => unknown          // runs once, on the first call that finds no handler
+
+  // storage
+  keepPayload?: boolean         // false: pass the payload through without storing it
+  history?: number              // previous payloads kept (default 1; 0 disables prevReq)
+
+  log?: boolean
+}
+```
+
+Notes:
+- `retry` re-runs only execution failures (a handler threw or timed out), never a payload the pipe rejected. The response carries `metadata.attempts`.
+- `concurrency` holds a slot from the start of the call until it settles; a queued call reports `metadata.queued: true`. A call still waiting when the channel is forgotten resolves `cancelled`.
+- `load`: Cyre runs a given function once (concurrent first calls share it). If it throws, the call resolves `failed` and the next call tries again. The call that triggered it is dispatched once, to the handlers that exist when `load()` finishes, so throttle, debounce and pipe are not applied twice. Use it for channels whose handler lives in a module loaded on first use (a panel).
+- `state: true` cannot be combined with `keepPayload: false`.
+
+## Pipe operators
+
+An operator is a synchronous function `(payload, channel) => next`. Any return value, `undefined` included, is the next payload. Return `SKIP` / `skip(reason)` to stop with `status: 'skipped'`, `FAIL` / `fail(reason)` to stop with `status: 'failed'`. A thrown error becomes `failed`.
+
+| Operator | Result |
+|---|---|
+| `schema(validator)` | validated data, or `failed`. The validator may return a boolean or `{ok, data?, errors?}` (any `cyre/schema` schema) |
+| `required()` | the payload, or `failed` for `undefined`, `null`, `''`, `[]`, `{}` (Date, Map, Set and class instances pass) |
+| `when(predicate)` | the payload, or `skipped` |
+| `select(fn)` | `fn(payload)` |
+| `map(fn)` | `fn(payload)` |
+| `tap(fn)` | the payload unchanged; `fn` runs for its side effect |
+| `distinct({deep?, equals?})` | the payload, or `skipped` when it equals the last value this operator let through on this channel. `deep` (default true) compares by value up to 8 levels; `deep: false` one level; `equals(prev, next)` returns true when the two are the same. Works with `keepPayload: false` |
+
+The pipe is compiled once at `channel()` time. A channel with no pipe, protections, scheduling, retry or concurrency stays on the fast path.
+
+## Responses
+
+```typescript
+interface CyreResponse<T = any> {
+  ok: boolean            // status === 'executed'
+  status: 'executed' | 'skipped' | 'throttled' | 'scheduled' | 'failed' | 'rejected' | 'cancelled'
+  payload: T | null      // the handler's return value
   message: string
+  error?: string | boolean
+  metadata?: {executionTime?, intraLink?, chainResult?, attempts?, queued?, validationPassed?, ...}
 }
 ```
 
-**Example:**
+| Status | Meaning |
+|---|---|
+| `executed` | handler(s) ran and at least one succeeded |
+| `skipped` | `when` / `distinct` / a custom `SKIP` stopped it, or `repeat: 0` |
+| `throttled` | inside the throttle window |
+| `scheduled` | a `delay` / `interval` timer was armed |
+| `failed` | a handler threw, timed out, every handler failed, the pipe failed, or a loader failed |
+| `rejected` | unknown channel, not initialized, recuperating (non-critical), interceptor, concurrency limit |
+| `cancelled` | its debounce/buffer window was dropped (forget, clear, reset), or the call was aborted |
 
-```javascript
-// Initialize CYRE at application startup
-const result = cyre.init()
-if (result.ok) {
-  console.log('CYRE initialized successfully')
-}
-```
-
-**Gotchas:**
-
-- Should be called before any other CYRE operations
-- Multiple calls won't cause issues but aren't necessary
-
----
-
-### `cyre.action(attribute)`
-
-Registers a new action or array of actions with the system.
-
-**Parameters:**
-
-- `attribute`: A single action configuration object or array of action configurations
-
-**Action Configuration Properties:**
+## Chaining: declared `link` and `link()`
 
 ```typescript
-{
-  id: string;               // Required: Unique identifier for the action
-  type?: string;            // Optional: Group identifier (defaults to ID if not provided)
-  payload?: any;            // Optional: Initial payload data
-  interval?: number;        // Optional: Milliseconds between repeat executions
-  repeat?: number|boolean;  // Optional: Number of repeats or true for infinite
-  throttle?: number;        // Optional: Minimum milliseconds between executions
-  debounce?: number;        // Optional: Delay before execution, resets on new calls
-  detectChanges?: boolean;  // Optional: Only execute when payload changes
-  log?: boolean;            // Optional: Enable logging for this action
-  priority?: {              // Optional: Execution priority settings
-    level: 'critical' | 'high' | 'medium' | 'low' | 'background'
-  }
-}
+// declared on the channel
+cyre.channel({id: 'order/place', link: 'order/placed'})
+cyre.channel({id: 'order/check', link: r => (r.ok ? 'order/place' : 'order/rejected')})
+cyre.channel({id: 'order/placed', link: {to: 'mail/send', map: r => ({to: r.email, template: 'receipt'})}})
+
+// returned by the handler (overrides a declared link)
+cyre.on('order/place', order => link('order/placed', order))
+
+// tests
+isLink(handlerResult)   // true for link(...) - not for a plain {id, payload}
 ```
 
-**Returns:** void
+| Form | Next channel receives |
+|---|---|
+| `link: 'id'` | the handler's result |
+| `link: result => 'id' \| undefined` | the result; `undefined` (or `null`/`false`) means no chain |
+| `link: result => link(id, payload)` | `payload` |
+| `link: {to: 'id' \| fn, map}` | `map(result)` |
+| handler returns `link(id, payload)` | `payload` |
 
-**Example:**
+Only a successful call chains; a multi-handler channel links its collected result once. The first response carries `metadata.intraLink` (`{id, payload, declared?}`) and `metadata.chainResult`. **A link to an unregistered channel resolves `failed`** (`error: 'link-target-missing'`); a route function that throws resolves `failed` (`error: 'link-threw'`). Chains stop after 10 hops. Locking a node warns about static `link` targets that don't exist. On v5 channels a returned `{id, payload}` object is plain data (a one-time warning when one looks like a v4 chain); `intraLink: true` restores v4 behavior for a channel, and `intraLink: false` turns off chaining by return value (a declared `link` still applies).
 
-```javascript
-// Register a simple action
-cyre.action({
-  id: 'user-login',
-  type: 'auth',
-  payload: {defaultRole: 'user'}
-})
+## Hooks
 
-// Register an interval action
-cyre.action({
-  id: 'health-check',
-  interval: 30000, // 30 seconds
-  repeat: true, // Repeat indefinitely
-  throttle: 5000 // Minimum 5s between checks
-})
+| Hook | Use |
+|---|---|
+| `useCyre<TPayload, TResponse>(node, config)` | typed wrapper for one channel: `.call()`, `.on()`, `.value()`, `.forget()`, `.get()` (the channel's config) and `.getStats()`. With an `id` that already exists it attaches to it; without an `id` it mints `hook-xxxx` (do not do that in a re-rendering path) |
+| `useBranch(node, {id, maxDepth?})` | a branch with `getStats()` and `isActive()` |
+| `useLog({level?, actionId?, eventType?})` | `.on(handler)` subscribes to the log stream (default ERROR and above) |
 
-// Register multiple actions
-cyre.action([
-  {id: 'action1', payload: {value: 1}},
-  {id: 'action2', payload: {value: 2}}
-])
-```
+## Subpath entries
 
-**Gotchas:**
+All entries share one engine and one set of context stores.
 
-- The `id` must be unique across all actions
-- If `type` is omitted, it defaults to the value of `id`
-- For interval actions, the first execution happens after waiting for the interval
+| Entry | Exports |
+|---|---|
+| `cyre/schedule` | `schedule` - `daily`, `weekly`, `onDate`, `interval`, `once`, `task`, `pause`, `resume`, `cancel`, `list`, `get` |
+| `cyre/orchestration` | `orchestration` - `keep`, `activate`, `call`, `get`, `list`, `forget`, `pause`, `resume`, `getStatus` |
+| `cyre/metrics` | `useMetrics`, `findUnused`, `findNeverExecuted`, `hottest`, `slowest`, `errorProne`, `mostGated` and their types |
+| `cyre/schema` | the schema builder: `object`, `string`, `number`, `array`, `union`, `optional`, ... |
+| `cyre/cloud` | `useCloud`, `poll`, `supabaseLive` and their types |
 
----
+Loading `cyre/schedule`, `cyre/orchestration` or `cyre/cloud` registers that subsystem with the control plane, so `control.reset()`, `pause()` and `resume()` reach its tasks. Registration through them follows the root lock.
 
-### `cyre.on(type, handler)`
+## Types
 
-Subscribes to actions by ID (not type) and registers a handler function.
-
-**Parameters:**
-
-- `type`: String action ID or array of subscriber objects
-- `handler`: Function to execute when the action is called
-
-**Returns:**
-
-```typescript
-{
-  ok: boolean
-  message: string
-}
-```
-
-**Example:**
-
-```javascript
-// Subscribe to a single action by ID
-cyre.on('user-login', payload => {
-  console.log(`User logging in with role: ${payload.role}`)
-  processLogin(payload)
-})
-
-// Chain to another action
-cyre.on('validate-input', payload => {
-  const isValid = validateData(payload)
-
-  // Return link to next action in chain
-  return {
-    id: 'process-input',
-    payload: {...payload, valid: isValid}
-  }
-})
-
-// Subscribe to multiple actions
-cyre.on([
-  {
-    id: 'action1',
-    fn: payload => console.log('Action 1:', payload)
-  },
-  {
-    id: 'action2',
-    fn: payload => console.log('Action 2:', payload)
-  }
-])
-```
-
-**Gotchas:**
-
-- The MOST CRITICAL gotcha: Subscribe to the action ID, not the type!
-- Handler functions can return an object with `id` and `payload` to chain actions
-- If using an array, each object must have both `id` and `fn` properties
-
----
-
-### `cyre.call(id, payload)`
-
-Triggers an action by ID with the provided payload.
-
-**Parameters:**
-
-- `id`: String action ID to call
-- `payload`: Optional data to pass to the action handler
-
-**Returns:** Promise
-
-```typescript
-Promise<{
-  ok: boolean
-  payload: any
-  message: string
-  error?: Error
-}>
-```
-
-**Example:**
-
-```javascript
-// Simple call with payload
-cyre.call('send-message', {
-  recipient: 'user123',
-  content: 'Hello world'
-})
-
-// Handling the response
-const result = await cyre.call('validate-user', {userId: 123})
-if (result.ok) {
-  console.log('Validation successful:', result.payload)
-} else {
-  console.error('Validation failed:', result.message)
-}
-```
-
-**Gotchas:**
-
-- For actions with intervals, the execution starts after waiting for the interval
-- Multiple calls to the same action with intervals form a queue, not parallel timers
-- For actions with `detectChanges: true`, calls with identical payloads may be skipped
-- For actions with `debounce`, rapid calls will be collapsed to a single execution
-
----
-
-### `cyre.forget(id)`
-
-Removes an action and cancels any pending timers associated with it.
-
-**Parameters:**
-
-- `id`: String action ID to remove
-
-**Returns:** boolean - True if successful
-
-**Example:**
-
-```javascript
-// Remove a specific action
-const wasRemoved = cyre.forget('health-check')
-if (wasRemoved) {
-  console.log('Health check stopped successfully')
-}
-```
-
-**Gotchas:**
-
-- This cancels ALL pending executions of the action, regardless of which component called it
-- The action definition is completely removed, not just paused
-- Any queued calls waiting to execute will be discarded
-
----
-
-### `cyre.clear()`
-
-Removes all actions and subscribers and resets the system state.
-
-**Parameters:** None
-
-**Returns:** void
-
-**Example:**
-
-```javascript
-// Reset the entire system
-cyre.clear()
-console.log('All actions and subscriptions cleared')
-```
-
-**Gotchas:**
-
-- This is a drastic operation that removes everything, use with caution
-- You'll need to re-register any actions and subscribers after clearing
-
----
-
-## State Management Methods
-
-### `cyre.get(id)`
-
-Retrieves the current state of an action by ID.
-
-**Parameters:**
-
-- `id`: String action ID to retrieve
-
-**Returns:** The action configuration object or undefined
-
-**Example:**
-
-```javascript
-// Get current action state
-const userAction = cyre.get('user-profile')
-if (userAction) {
-  console.log('Current profile data:', userAction.payload)
-}
-```
-
-**Gotchas:**
-
-- Returns undefined if the action doesn't exist
-- Returns a reference to the actual action object, not a copy
-
----
-
-### `cyre.hasChanged(id, payload)`
-
-Checks if a payload is different from the last payload used for the action.
-
-**Parameters:**
-
-- `id`: String action ID to check
-- `payload`: The new payload to compare against the previous one
-
-**Returns:** boolean - True if the payload has changed
-
-**Example:**
-
-```javascript
-// Check if a payload has changed
-const newData = {userId: 123, status: 'active'}
-if (cyre.hasChanged('user-status', newData)) {
-  console.log('User status has changed')
-}
-```
-
-**Gotchas:**
-
-- Uses deep comparison, not reference equality
-- Only works for actions that have been called at least once
-- Works regardless of whether the action has `detectChanges` enabled
-
----
-
-### `cyre.getPrevious(id)`
-
-Retrieves the most recent payload used for the specified action.
-
-**Parameters:**
-
-- `id`: String action ID
-
-**Returns:** The previous payload or undefined if none exists
-
-**Example:**
-
-```javascript
-// Get the previous payload
-const prevPayload = cyre.getPrevious('user-data')
-if (prevPayload) {
-  console.log('Previous user data:', prevPayload)
-}
-```
-
-**Gotchas:**
-
-- Returns undefined if the action doesn't exist or has never been called
-- Only stored if the action uses `detectChanges: true`
-
----
-
-## System Management Methods
-
-### `cyre.pause(id)`
-
-Pauses execution of a specific action or all actions if no ID is provided.
-
-**Parameters:**
-
-- `id`: Optional string action ID - if omitted, pauses all actions
-
-**Returns:** void
-
-**Example:**
-
-```javascript
-// Pause a specific action
-cyre.pause('background-sync')
-
-// Pause all actions
-cyre.pause()
-```
-
-**Gotchas:**
-
-- Doesn't remove the action, just prevents it from executing
-- For interval actions, the timer is paused but the queue remains
-- You need to call `resume()` to restart execution
-
----
-
-### `cyre.resume(id)`
-
-Resumes execution of a paused action or all actions if no ID is provided.
-
-**Parameters:**
-
-- `id`: Optional string action ID - if omitted, resumes all actions
-
-**Returns:** void
-
-**Example:**
-
-```javascript
-// Resume a specific action
-cyre.resume('background-sync')
-
-// Resume all actions
-cyre.resume()
-```
-
-**Gotchas:**
-
-- Has no effect on actions that aren't paused
-- For interval actions, execution resumes from the current queue state
-
----
-
-### `cyre.lock()`
-
-Locks the system to prevent adding new actions or subscribers.
-
-**Parameters:** None
-
-**Returns:**
-
-```typescript
-{
-  ok: boolean
-  message: string
-  payload: null
-}
-```
-
-**Example:**
-
-```javascript
-// Lock the system after initialization is complete
-cyre.lock()
-console.log('CYRE system locked for security')
-```
-
-**Gotchas:**
-
-- Existing actions and subscribers continue to work
-- The lock cannot be easily undone - it's meant as a security feature
-- Attempts to add new actions or subscribers after locking will fail silently
-
----
-
-### `cyre.status()`
-
-Checks if the CYRE system is online or shutdown.
-
-**Parameters:** None
-
-**Returns:** boolean - False if system is online, True if shutdown
-
-**Example:**
-
-```javascript
-// Check system status
-const isShutdown = cyre.status()
-if (!isShutdown) {
-  console.log('CYRE system is online')
-}
-```
-
-**Gotchas:**
-
-- The return value is the shutdown state (true = shutdown, false = online)
-- This is the opposite of what many might expect (true ≠ online)
-
----
-
-### `cyre.shutdown()`
-
-Completely shuts down the CYRE system, clearing all resources.
-
-**Parameters:** None
-
-**Returns:** void
-
-**Example:**
-
-```javascript
-// Shutdown at application exit
-window.addEventListener('beforeunload', () => {
-  cyre.shutdown()
-})
-```
-
-**Gotchas:**
-
-- In Node.js environments, this calls `process.exit(0)` which terminates the process
-- All timers, actions, and subscribers are cleared
-- The system cannot be restarted after shutdown without re-initializing
-
----
-
-## Performance Monitoring Methods
-
-### `cyre.getBreathingState()`
-
-Retrieves the current state of the quantum breathing system.
-
-**Parameters:** None
-
-**Returns:**
-
-```typescript
-{
-  breathCount: number
-  currentRate: number
-  lastBreath: number
-  stress: number
-  isRecuperating: boolean
-  recuperationDepth: number
-  pattern: string
-}
-```
-
-**Example:**
-
-```javascript
-// Monitor system stress
-const breathingState = cyre.getBreathingState()
-console.log(`System stress: ${breathingState.stress * 100}%`)
-if (breathingState.isRecuperating) {
-  console.log(
-    `System in recuperation mode: ${
-      breathingState.recuperationDepth * 100
-    }% depth`
-  )
-}
-```
-
-**Gotchas:**
-
-- Stress values range from 0-1 (0% to 100%)
-- During high stress, critical priority actions still execute
-- When `isRecuperating` is true, only critical priority actions are processed
-
----
-
-### `cyre.getPerformanceState()`
-
-Retrieves performance metrics for the CYRE system.
-
-**Parameters:** None
-
-**Returns:**
-
-```typescript
-{
-  totalProcessingTime: number
-  totalCallTime: number
-  totalStress: number
-  stress: number
-}
-```
-
-**Example:**
-
-```javascript
-// Monitor system performance
-const perfState = cyre.getPerformanceState()
-console.log(`System stress: ${perfState.stress * 100}%`)
-console.log(`Total processing time: ${perfState.totalProcessingTime}ms`)
-```
-
-**Gotchas:**
-
-- Values are cumulative since last initialization
-- Stress value is the same as returned by `getBreathingState().stress`
-
----
-
-### `cyre.getMetrics(channelId)`
-
-Retrieves detailed metrics for a specific action ID.
-
-**Parameters:**
-
-- `channelId`: String action ID to get metrics for
-
-**Returns:**
-
-```typescript
-{
-  hibernating: boolean
-  activeFormations: number
-  inRecuperation: boolean
-  breathing: BreathingState
-  formations: Array<{
-    id: string
-    duration: number
-    executionCount: number
-    status: 'active' | 'paused'
-    nextExecutionTime: number
-    isInRecuperation: boolean
-    breathingSync: number
-  }>
-}
-```
-
-**Example:**
-
-```javascript
-// Get metrics for a specific action
-const metrics = cyre.getMetrics('health-check')
-console.log(
-  `Health check executions: ${metrics.formations[0]?.executionCount || 0}`
-)
-console.log(
-  `Next execution at: ${new Date(
-    metrics.formations[0]?.nextExecutionTime
-  ).toISOString()}`
-)
-```
-
-**Gotchas:**
-
-- Returns an empty formations array if the action doesn't exist
-- Timestamps are in milliseconds since epoch (Unix time)
-- The `breathingSync` value shows how the action is affected by system stress
-
----
-
-## Conclusion
-
-CYRE provides a comprehensive API for managing reactive events with built-in protection mechanisms. The most important consideration when using CYRE is understanding that subscription is based on action IDs, not types, and that interval-based actions form a queue rather than executing in parallel.
-
-By leveraging the various protection mechanisms like debounce, throttle, and change detection, you can create robust and efficient event-driven applications that automatically adapt to system load.
+Exported from `cyre`: `ActionPayload`, `CallOptions`, `CallStatus`, `ChannelConfig`, `ConcurrencyConfig`, `BranchOptions`, `CyreBranch`, `CyreControl`, `CyrePublic`, `CyreResponse`, `EventHandler`, `InitResult`, `InterceptHooks`, `LinkTarget`, `LockOptions`, `Operator`, `RegisterResult`, `RetryConfig`, `ShutdownOptions`, `SubscriptionResponse`, `CyreUserConfig`, `DistinctOptions`, `StopSignal`, `LinkSignal`, `UseCyreConfig`, `CyreHook`, `HookInstance`, `UseBranchConfig`, `BranchHandle`, `BranchConfig`, `UseLogConfig`, `LogHook`, `SensorEvent`, `MetricEvent`, `SensorLogEvent`.

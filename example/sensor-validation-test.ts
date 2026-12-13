@@ -1,7 +1,7 @@
 // example/sensor-validation-test.ts
 // Quick validation to ensure our calculations and sensor readings are accurate
 
-import {cyre} from '../src'
+import {cyre} from '../src/compat/v4'
 import {metricsReport} from '../src/components/sensor'
 
 /*
