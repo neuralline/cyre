@@ -13,13 +13,14 @@ v5 makes Cyre owned and explicit. The app creates the instance and holds the onl
 | D3 | Every node (root, each branch) locks itself. A lock freezes channels, `forget()` and new branches on that node; `on()` stays open unless `lock({strict: true})`. Branches that exist keep working until they lock or `control.lock()` locks everything (strict). Only `control` unlocks. |
 | D11 | Held work: `channel({load})` creates its handler on the first call that finds none; `branch(id, {load})` registers the branch on the first call into it, then locks it (soft). Nodes pause/resume their own timers. |
 | D12 | `node.has(id)` answers "is it registered?" (v4 code used `branch.get(id)`, which now returns state). `control.clear(id, {keepWindows: true})` keeps v4 `resetPayload` semantics for open windows. |
+| D13 | Chaining can be declared on the channel (`link: 'id' \| fn \| {to, map}`); a handler's `link()` overrides it. A link to an unregistered channel fails the call. `isLink()` is exported for tests. |
 | D4 | `control.clear(id?)` resets payloads to the channel default (removed when there is none). Channels and handlers stay. |
 | D5 | `control.reset()` removes every channel, handler, branch, timer and lock. Settings and the engine stay. |
 | D6 | `control.shutdown()` stays. It does not end the process unless called with `{exit: true}`. |
 | D7 | `cyre.action()` becomes `cyre.channel()`. `components/cyre-actions.ts` becomes `components/cyre-channel.ts`. |
 | D8 | Talents become an ordered `pipe` of operators. `schema/talent-definitions.ts` keeps its name and holds the operators. |
 | D9 | Name of the privileged handle: `control`. |
-| D10 | Schedule, orchestration, metrics, the schema builder and cloud move to subpath exports. The v4 API lives on as `cyre/compat`. |
+| D10 | Schedule, orchestration, metrics, the schema builder and cloud move to subpath exports. |
 
 ## Breaking changes and migration
 
@@ -43,7 +44,7 @@ v5 makes Cyre owned and explicit. The app creates the instance and holds the onl
 | `useMetrics` and analyzers | `cyre/metrics` |
 | schema builder (`object`, `number`, ...) | `cyre/schema` |
 | `useCloud`, `poll`, `supabaseLive` | `cyre/cloud` |
-| `useCollective`, `useGroup` | `cyre/compat` only (deprecated) |
+| `useCollective`, `useGroup` | removed in v5 |
 | `dispatchTimeout` | `timeout` (on the channel) or `call(id, p, {timeout})` |
 | `errorStrategy: 'retry'` | `retry: {attempts, backoff}` |
 

@@ -30,8 +30,7 @@ const entries = {
   orchestration: './src/entries/orchestration.ts',
   metrics: './src/entries/metrics.ts',
   schema: './src/entries/schema.ts',
-  cloud: './src/entries/cloud.ts',
-  compat: './src/entries/compat.ts'
+  cloud: './src/entries/cloud.ts'
 } as const
 
 const buildESM = async () => {
@@ -119,28 +118,6 @@ const buildTypes = async () => {
   console.log('✅ Types generated')
 }
 
-const buildMinifiedESM = async () => {
-  console.log('🔨 Building minified ESM (browser)...')
-
-  const result = await build({
-    entrypoints: ['./src/index.ts'],
-    outdir: distDir,
-    format: 'esm',
-    target: 'browser',
-    minify: true,
-    sourcemap: 'external',
-    naming: 'index.min.js',
-    external: []
-  })
-
-  if (!result.success) {
-    console.error('❌ Minified ESM (browser) build failed')
-    process.exit(1)
-  }
-
-  console.log('✅ Minified ESM (browser) build complete')
-}
-
 const analyzeBundles = async () => {
   console.log('📊 Analyzing bundles...')
 
@@ -156,15 +133,7 @@ const analyzeBundles = async () => {
       console.log(`   ${name}.js: ${(sizeOf(`${distDir}/${name}.js`) / 1024).toFixed(2)}kb`)
     }
     console.log(`   shared chunks: ${(chunkTotal / 1024).toFixed(2)}kb (${chunks.length} files)`)
-    console.log(`   index.min.js (core, standalone): ${(sizeOf(`${distDir}/index.min.js`) / 1024).toFixed(2)}kb`)
     console.log(`   cyre.cjs (all entries): ${(sizeOf(`${distDir}/cyre.cjs`) / 1024).toFixed(2)}kb`)
-    const esmStats = {size: sizeOf(`${distDir}/index.min.js`)}
-
-    // Check if bundle size is within limits
-    const maxSize = 100 * 1024 // 100kb limit (increased for single bundle)
-    if (esmStats.size > maxSize) {
-      console.warn(`⚠️  ESM bundle exceeds ${maxSize / 1024}kb limit`)
-    }
   } catch (error) {
     console.error('❌ Bundle analysis failed:', error)
   }
@@ -180,7 +149,7 @@ const main = async () => {
     await Bun.spawn(['rm', '-rf', 'dist']).exited
 
     // Build in parallel where possible
-    await Promise.all([buildTypes(), buildESM(), buildMinifiedESM()])
+    await Promise.all([buildTypes(), buildESM()])
 
     // CJS build after ESM (potential dependency)
     await buildCJS()

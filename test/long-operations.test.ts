@@ -1,7 +1,17 @@
 // test/long-operations.test.ts
 
-import {describe, it, expect, vi, beforeEach, afterEach} from 'vitest'
-import {cyre} from '../src/compat/v4'
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeAll,
+  afterAll,
+  beforeEach,
+  afterEach
+} from 'vitest'
+import {Cyre, cyre} from '../src/index'
+import type {CyreControl} from '../src/index'
 
 /*
  * Long-running operations test
@@ -14,13 +24,18 @@ describe('Quantum Breathing - Long Operations', () => {
   // lingering handler/timer bleeding into whatever test file runs next in
   // the same worker.
   let registeredActionId: string | undefined
+  let control: CyreControl
+
+  beforeAll(() => {
+    const res = Cyre.init()
+    control = res.control!
+  })
 
   beforeEach(() => {
     // Mock process.exit
     vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
 
-    // Initialize cyre
-    cyre.init()
+    control.reset()
     registeredActionId = undefined
   })
 
@@ -29,6 +44,10 @@ describe('Quantum Breathing - Long Operations', () => {
       cyre.forget(registeredActionId)
     }
     vi.restoreAllMocks()
+  })
+
+  afterAll(async () => {
+    await control.shutdown()
   })
 
   it('should handle long-running operations with adaptive timing', async () => {
@@ -78,8 +97,8 @@ describe('Quantum Breathing - Long Operations', () => {
       })
     })
 
-    // Register the action
-    cyre.action({
+    // Register the channel
+    cyre.channel({
       id: LONG_OPERATION_ID,
       type: 'long-operation-group',
       payload: {initial: true},

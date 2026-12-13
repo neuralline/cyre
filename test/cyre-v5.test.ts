@@ -17,7 +17,8 @@ import {
   SKIP,
   fail,
   useBranch,
-  useCyre
+  useCyre,
+  isLink
 } from '../src/index'
 import type {CyreControl} from '../src/index'
 
@@ -348,6 +349,98 @@ describe('Cyre v5', () => {
     })
   })
 
+  describe('declared link and isLink', () => {
+    it('isLink tells a chain signal from data', () => {
+      expect(isLink(link('a/b', 1))).toBe(true)
+      expect(isLink({id: 'a/b', payload: 1})).toBe(false)
+      expect(isLink(null)).toBe(false)
+    })
+
+    it('a static link sends the result to the next channel', async () => {
+      cyre.channel([{id: 'scene/select', link: 'scene/selected'}, {id: 'scene/selected'}])
+      cyre.on('scene/select', (p: {n: number}) => ({key: `k${p.n}`}))
+      cyre.on('scene/selected', (p: {key: string}) => `selected ${p.key}`)
+      const res = await cyre.call('scene/select', {n: 4})
+      expect(res.payload).toEqual({key: 'k4'})
+      expect(res.metadata?.chainResult?.payload).toBe('selected k4')
+      expect((res.metadata?.intraLink as any)?.declared).toBe(true)
+    })
+
+    it('a routed link picks the target from the result; undefined means no chain', async () => {
+      const seen: string[] = []
+      cyre.channel([
+        {id: 'validate', link: (r: {valid: boolean}) => (r.valid ? 'process' : r.valid === false ? 'reject' : undefined)},
+        {id: 'process'},
+        {id: 'reject'}
+      ])
+      cyre.on('validate', (p: any) => p)
+      cyre.on('process', () => seen.push('process'))
+      cyre.on('reject', () => seen.push('reject'))
+      await cyre.call('validate', {valid: true})
+      await cyre.call('validate', {valid: false})
+      const none = await cyre.call('validate', {})
+      expect(seen).toEqual(['process', 'reject'])
+      expect(none.metadata?.chainResult).toBeUndefined()
+    })
+
+    it('{to, map} reshapes what the next channel receives', async () => {
+      cyre.channel([{id: 'file/save', link: {to: 'file/saved', map: (r: any) => ({path: r.path})}}, {id: 'file/saved'}])
+      cyre.on('file/save', () => ({path: '/a.fountain', bytes: 10}))
+      cyre.on('file/saved', (p: any) => p)
+      const res = await cyre.call('file/save')
+      expect(res.metadata?.chainResult?.payload).toEqual({path: '/a.fountain'})
+    })
+
+    it("a handler's own link() wins over the declared link", async () => {
+      cyre.channel([{id: 'route', link: 'default'}, {id: 'default'}, {id: 'special'}])
+      cyre.on('route', (p: string) => (p === 'special' ? link('special', p) : p))
+      cyre.on('default', () => 'default')
+      cyre.on('special', () => 'special')
+      expect((await cyre.call('route', 'x')).metadata?.chainResult?.payload).toBe('default')
+      expect((await cyre.call('route', 'special')).metadata?.chainResult?.payload).toBe('special')
+    })
+
+    it('links only on success', async () => {
+      let reached = false
+      cyre.channel([{id: 'gate', link: 'after', pipe: [when(() => false)]}, {id: 'after'}])
+      cyre.on('gate', () => 1)
+      cyre.on('after', () => (reached = true))
+      expect((await cyre.call('gate')).status).toBe('skipped')
+      expect(reached).toBe(false)
+    })
+
+    it('a link to an unregistered channel fails loudly', async () => {
+      cyre.channel([{id: 'broken', link: 'nowhere'}, {id: 'broken2'}])
+      cyre.on('broken', () => 1)
+      cyre.on('broken2', () => link('nowhere', 1))
+      const a = await cyre.call('broken')
+      const b = await cyre.call('broken2')
+      expect(a.status).toBe('failed')
+      expect(a.error).toBe('link-target-missing')
+      expect(b.status).toBe('failed')
+      expect(b.message).toContain('nowhere')
+    })
+
+    it('rejects an invalid link at registration', () => {
+      expect(cyre.channel({id: 'bad-link', link: 42 as any}).ok).toBe(false)
+      expect(cyre.channel({id: 'bad-map', link: {to: 'x', map: 'nope'} as any}).ok).toBe(false)
+    })
+
+    it('a multi-handler channel links its collected result once', async () => {
+      let hops = 0
+      cyre.channel([{id: 'fan', link: 'fan/done', collectResults: 'last'}, {id: 'fan/done'}])
+      cyre.on('fan', () => 1)
+      cyre.on('fan', () => 2)
+      cyre.on('fan/done', (p: any) => {
+        hops++
+        return p
+      })
+      const res = await cyre.call('fan')
+      expect(hops).toBe(1)
+      expect(res.metadata?.chainResult?.ok).toBe(true)
+    })
+  })
+
   describe('call options', () => {
     it('timeout resolves the caller with failed', async () => {
       cyre.channel({id: 'slow'})
@@ -582,6 +675,78 @@ describe('Cyre v5', () => {
       expect((await hook.call(4)).payload).toBe(8)
       expect((await cyre.call('panel/double', 5)).payload).toBe(10)
       expect(panel.getStats().channelCount).toBe(1)
+    })
+
+    it('useCyre registers on creation, so the hook still works after its node locks', async () => {
+      const editor = cyre.branch('editor-hook')
+      if (!editor) throw new Error('editor')
+      const save = useCyre<string, string>(editor, {id: 'save'})
+      expect(save.getStats().created).toBe(true)
+      editor.lock() // soft lock: channels frozen, on() open
+      expect(save.on(p => `saved ${p}`).ok).toBe(true)
+      expect((await save.call('draft')).payload).toBe('saved draft')
+    })
+
+    it('a hook made inside a held branch loader survives lockAfterLoad', async () => {
+      let open: ReturnType<typeof useCyre<string, string>> | undefined
+      const share = cyre.branch('share-hook', {
+        load: () => {
+          open = useCyre<string, string>(share, {id: 'open'})
+          open.on(p => `opened ${p}`)
+        }
+      }) as any
+      expect((await cyre.call('share-hook/open', 'a')).payload).toBe('opened a')
+      expect(share.isLocked()).toBe(true)
+      expect((await open!.call('b')).payload).toBe('opened b')
+    })
+
+    it('hook.forget() is refused while its node is locked', async () => {
+      const panel = cyre.branch('forget-hook')
+      if (!panel) throw new Error('panel')
+      const hook = useCyre(panel, {id: 'item'})
+      panel.lock()
+      expect(hook.forget()).toBe(false)
+      expect(hook.getStats().created).toBe(true)
+      control.unlock('forget-hook')
+      expect(hook.forget()).toBe(true)
+      expect(hook.getStats().created).toBe(false)
+    })
+
+    it('keeps falsy payload defaults for clear()', async () => {
+      const zero = useCyre<number>(cyre, {id: 'zero-default', payload: 0})
+      const off = useCyre<boolean>(cyre, {id: 'false-default', payload: false})
+      expect(zero.config()?.payload).toBe(0)
+      expect(off.config()?.payload).toBe(false)
+      zero.on(n => n)
+      await zero.call(5)
+      expect(zero.value()).toBe(5)
+      control.clear('zero-default')
+      expect(zero.value()).toBe(0)
+    })
+
+    it('passes call options (timeout, signal) through', async () => {
+      const slow = useCyre<void, string>(cyre, {id: 'slow-hook'})
+      slow.on(async () => {
+        await sleep(40)
+        return 'late'
+      })
+      const timedOut = await slow.call(undefined, {timeout: 5})
+      expect(timedOut.status).toBe('failed')
+      expect(timedOut.error).toBe('timeout')
+
+      const ac = new AbortController()
+      ac.abort()
+      expect((await slow.call(undefined, {signal: ac.signal})).status).toBe('cancelled')
+    })
+
+    it('reads created/subscribed from the stores, not hook-local flags', () => {
+      const a = useCyre(cyre, {id: 'shared-stats'})
+      const b = useCyre(cyre, {id: 'shared-stats'})
+      const sub = a.on(() => 'x')
+      expect(b.getStats().subscribed).toBe(true)
+      sub.unsubscribe?.()
+      expect(a.getStats().subscribed).toBe(false)
+      expect(a.id).toBe('shared-stats')
     })
   })
 })

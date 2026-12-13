@@ -8,7 +8,7 @@
   },
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
-  "browser": "./dist/index.min.js",
+  "browser": "./dist/index.js",
   "devDependencies": {
     "@types/bun": "latest",
     "@types/node": "^26.6.6",
@@ -26,8 +26,7 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
-      "require": "./dist/index.cjs",
-      "browser": "./dist/index.min.js"
+      "require": "./dist/index.cjs"
     },
     "./schedule": {
       "types": "./dist/entries/schedule.d.ts",
@@ -53,11 +52,6 @@
       "types": "./dist/entries/cloud.d.ts",
       "import": "./dist/cloud.js",
       "require": "./dist/cloud.cjs"
-    },
-    "./compat": {
-      "types": "./dist/entries/compat.d.ts",
-      "import": "./dist/compat.js",
-      "require": "./dist/compat.cjs"
     }
   },
   "bugs": {
@@ -71,6 +65,8 @@
   "files": [
     "dist/**/*",
     "README.md",
+    "CHANGELOG.md",
+    "MIGRATION.md",
     "LICENSE"
   ],
   "homepage": "https://github.com/neuralline/cyre#readme",
@@ -96,6 +92,7 @@
     "lint": "bun run typecheck",
     "benchmark": "tsx demo/benchmark.ts",
     "benchmark:speed": "tsx demo/speed-test-demo.ts",
+    "benchmark:v5": "tsx demo/v5-speed-demo.ts",
     "dev": "tsx scripts/cyre-server.ts",
     "prepublishOnly": "pnpm test && pnpm run build",
     "release": "npm publish --access public --registry https://registry.npmjs.org/",
@@ -105,7 +102,6 @@
     "./dist/schedule.js",
     "./dist/orchestration.js",
     "./dist/cloud.js",
-    "./dist/compat.js",
     "./dist/*.cjs",
     "./dist/chunks/*.js"
   ],

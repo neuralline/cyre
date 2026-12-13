@@ -25,7 +25,7 @@ import type {ChannelPayload} from './context/payload-state'
 
 // Import advanced systems
 
-import {useDispatch} from './components/cyre-dispatch'
+import {registerCallChained, useDispatch} from './components/cyre-dispatch'
 import {controlState} from './context/control-state'
 import {operatorState} from './context/operator-state'
 
@@ -702,6 +702,8 @@ export const callChained = (
   controlState.isIntercepting()
     ? callIntercepted(id, payload, chainDepth)
     : callCore(id, payload, chainDepth)
+
+registerCallChained(callChained)
 
 const callIntercepted = async (
   id: string,

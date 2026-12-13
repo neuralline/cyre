@@ -1,13 +1,13 @@
 # Cyre API Reference (v5)
 
-Method-by-method reference for Cyre 5. For the reasoning behind the design see [v5-rfc.md](v5-rfc.md); for upgrading from v4 see [MIGRATION.md](../MIGRATION.md). The v4 API is still available as `cyre/compat`.
+Method-by-method reference for Cyre 5. For the reasoning behind the design see [v5-rfc.md](v5-rfc.md); for upgrading from v4 see [MIGRATION.md](../MIGRATION.md).
 
 **Contents:** [Entry points](#entry-points) · [Cyre.init](#cyreinitsettings) · [Public handle](#public-handle-cyre-and-every-branch) · [Control handle](#control-handle) · [Channel configuration](#channel-configuration) · [Pipe operators](#pipe-operators) · [Responses](#responses) · [Chaining](#chaining-link) · [Hooks](#hooks) · [Subpath entries](#subpath-entries) · [Types](#types)
 
 ## Entry points
 
 ```typescript
-import {Cyre, cyre, link, schema, required, when, select, map, tap, distinct, SKIP, FAIL, skip, fail} from 'cyre'
+import {Cyre, cyre, link, isLink, schema, required, when, select, map, tap, distinct, SKIP, FAIL, skip, fail} from 'cyre'
 import {useCyre, useBranch, useLog, log, LogLevel} from 'cyre'
 ```
 
@@ -15,7 +15,7 @@ import {useCyre, useBranch, useLog, log, LogLevel} from 'cyre'
 |---|---|
 | `Cyre` | `{init, version}` - creates the instance |
 | `cyre` | public handle of the instance (root node) - import it anywhere |
-| `link` | `link(id, payload)` - the chain signal a handler returns |
+| `link`, `isLink` | `link(id, payload)` - the chain signal a handler returns; `isLink(value)` tells it from data |
 | `schema`, `required`, `when`, `select`, `map`, `tap`, `distinct` | built-in pipe operators |
 | `SKIP`, `FAIL`, `skip(reason)`, `fail(reason)` | stop signals for custom operators |
 | `useCyre`, `useBranch`, `useLog` | hooks (plain functions, not React-specific) |
@@ -181,6 +181,8 @@ interface ChannelConfig {
   collectResults?: 'first' | 'last' | 'all'
   timeout?: number              // per execution, single- and multi-handler
   retry?: {attempts: number; backoff?: number | ((attempt: number) => number)}
+  link?: string | ((result) => string | LinkSignal | undefined) | {to: string | fn; map?: (result) => any}
+                                // declared chain after a successful run (see Chaining)
   intraLink?: true              // v4 chaining: a returned {id, payload} chains (default: link() only)
 
   // held channel
@@ -239,13 +241,30 @@ interface CyreResponse<T = any> {
 | `rejected` | unknown channel, not initialized, recuperating (non-critical), interceptor, concurrency limit |
 | `cancelled` | its debounce/buffer window was dropped (forget, clear, reset), or the call was aborted |
 
-## Chaining: `link()`
+## Chaining: declared `link` and `link()`
 
 ```typescript
+// declared on the channel
+cyre.channel({id: 'order/place', link: 'order/placed'})
+cyre.channel({id: 'order/check', link: r => (r.ok ? 'order/place' : 'order/rejected')})
+cyre.channel({id: 'order/placed', link: {to: 'mail/send', map: r => ({to: r.email, template: 'receipt'})}})
+
+// returned by the handler (overrides a declared link)
 cyre.on('order/place', order => link('order/placed', order))
+
+// tests
+isLink(handlerResult)   // true for link(...) - not for a plain {id, payload}
 ```
 
-The next channel is called with the payload, and the first response carries `metadata.intraLink` and `metadata.chainResult`. Only registered ids chain; chains stop after 10 hops. On v5 channels a returned `{id, payload}` object is plain data - Cyre logs a one-time warning when one looks like a v4 chain signal. `intraLink: true` on a channel restores v4 behavior for it; `intraLink: false` turns chaining off.
+| Form | Next channel receives |
+|---|---|
+| `link: 'id'` | the handler's result |
+| `link: result => 'id' \| undefined` | the result; `undefined` (or `null`/`false`) means no chain |
+| `link: result => link(id, payload)` | `payload` |
+| `link: {to: 'id' \| fn, map}` | `map(result)` |
+| handler returns `link(id, payload)` | `payload` |
+
+Only a successful call chains; a multi-handler channel links its collected result once. The first response carries `metadata.intraLink` (`{id, payload, declared?}`) and `metadata.chainResult`. **A link to an unregistered channel resolves `failed`** (`error: 'link-target-missing'`); a route function that throws resolves `failed` (`error: 'link-threw'`). Chains stop after 10 hops. Locking a node warns about static `link` targets that don't exist. On v5 channels a returned `{id, payload}` object is plain data (a one-time warning when one looks like a v4 chain); `intraLink: true` restores v4 behavior for a channel, and `intraLink: false` turns off chaining by return value (a declared `link` still applies).
 
 ## Hooks
 
@@ -266,10 +285,9 @@ All entries share one engine and one set of context stores.
 | `cyre/metrics` | `useMetrics`, `findUnused`, `findNeverExecuted`, `hottest`, `slowest`, `errorProne`, `mostGated` and their types |
 | `cyre/schema` | the schema builder: `object`, `string`, `number`, `array`, `union`, `optional`, ... |
 | `cyre/cloud` | `useCloud`, `poll`, `supabaseLive` and their types |
-| `cyre/compat` | the v4 object (`cyre.action`, `cyre.init`, `cyre.lock` = everything, ...), `useGroup`, `useCollective` - deprecated, one warning per method (`CYRE_COMPAT_SILENT=1` silences them) |
 
 Loading `cyre/schedule`, `cyre/orchestration` or `cyre/cloud` registers that subsystem with the control plane, so `control.reset()`, `pause()` and `resume()` reach its tasks. Registration through them follows the root lock.
 
 ## Types
 
-Exported from `cyre`: `ActionPayload`, `CallOptions`, `CallStatus`, `ChannelConfig`, `ConcurrencyConfig`, `BranchOptions`, `CyreBranch`, `CyreControl`, `CyrePublic`, `CyreResponse`, `EventHandler`, `InitResult`, `InterceptHooks`, `LockOptions`, `Operator`, `RegisterResult`, `RetryConfig`, `ShutdownOptions`, `SubscriptionResponse`, `CyreUserConfig`, `DistinctOptions`, `StopSignal`, `LinkSignal`, `UseCyreConfig`, `CyreHook`, `HookInstance`, `UseBranchConfig`, `BranchHandle`, `BranchConfig`, `UseLogConfig`, `LogHook`, `SensorEvent`, `MetricEvent`, `SensorLogEvent`.
+Exported from `cyre`: `ActionPayload`, `CallOptions`, `CallStatus`, `ChannelConfig`, `ConcurrencyConfig`, `BranchOptions`, `CyreBranch`, `CyreControl`, `CyrePublic`, `CyreResponse`, `EventHandler`, `InitResult`, `InterceptHooks`, `LinkTarget`, `LockOptions`, `Operator`, `RegisterResult`, `RetryConfig`, `ShutdownOptions`, `SubscriptionResponse`, `CyreUserConfig`, `DistinctOptions`, `StopSignal`, `LinkSignal`, `UseCyreConfig`, `CyreHook`, `HookInstance`, `UseBranchConfig`, `BranchHandle`, `BranchConfig`, `UseLogConfig`, `LogHook`, `SensorEvent`, `MetricEvent`, `SensorLogEvent`.

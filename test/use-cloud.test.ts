@@ -1,6 +1,7 @@
 // test/use-cloud.test.ts
-import {describe, it, expect, beforeEach, afterEach, vi} from 'vitest'
-import {cyre, useCloud, useBranch, poll, supabaseLive} from '../src/compat/v4'
+import {describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi} from 'vitest'
+import {Cyre, cyre, map, useBranch, type CyreControl} from '../src/index'
+import {useCloud, poll, supabaseLive} from '../src/entries/cloud'
 import {cloudState} from '../src/context/cloud-state'
 
 /*
@@ -61,15 +62,25 @@ const fakeSupabase = () => {
 }
 
 describe('useCloud', () => {
-  beforeEach(async () => {
+  let control: CyreControl
+
+  beforeAll(async () => {
+    const init = await Cyre.init()
+    control = init.control!
+  })
+
+  afterAll(() => {
+    control.shutdown()
+  })
+
+  beforeEach(() => {
     vi.useRealTimers()
-    cyre.reset()
-    await cyre.init()
+    control.reset()
   })
 
   afterEach(() => {
     vi.restoreAllMocks()
-    cyre.clear()
+    control.reset()
   })
 
   describe('hook shape', () => {
@@ -89,11 +100,11 @@ describe('useCloud', () => {
       expect(cloud.status().status).toBe('idle')
     })
 
-    it('registers a normal channel - talents from the config apply', async () => {
+    it('registers a normal channel - pipe operators from the config apply', async () => {
       const handler = vi.fn()
       const cloud = useCloud(cyre, {
         id: 'talents',
-        transform: (rows: number[]) => rows.length,
+        pipe: [map((rows: number[]) => rows.length)],
         source: poll({every: 1000, fetch: () => [1, 2, 3]})
       })
       cloud.on(handler)
@@ -164,7 +175,7 @@ describe('useCloud', () => {
 
     it('routes into an existing channel with `to`', async () => {
       const existing = vi.fn()
-      cyre.action({id: 'inventory/stock'})
+      cyre.channel({id: 'inventory/stock'})
       cyre.on('inventory/stock', existing)
 
       useCloud(cyre, {
@@ -241,9 +252,9 @@ describe('useCloud', () => {
       const sb = fakeSupabase()
       const members = vi.fn()
       const notes = vi.fn()
-      cyre.action({id: 'room/members'})
+      cyre.channel({id: 'room/members'})
       cyre.on('room/members', members)
-      cyre.action({id: 'room/notes'})
+      cyre.channel({id: 'room/notes'})
       cyre.on('room/notes', notes)
       const project = 'p1'
 
@@ -286,9 +297,9 @@ describe('useCloud', () => {
       const sb = fakeSupabase()
       const created = vi.fn()
       const removed = vi.fn()
-      cyre.action({id: 'orders/created'})
+      cyre.channel({id: 'orders/created'})
       cyre.on('orders/created', created)
-      cyre.action({id: 'orders/removed'})
+      cyre.channel({id: 'orders/removed'})
       cyre.on('orders/removed', removed)
 
       useCloud(cyre, {
@@ -312,7 +323,7 @@ describe('useCloud', () => {
       const sb = fakeSupabase()
       const snapshot = vi.fn()
       const resyncFetch = vi.fn(async () => ({data: [{id: 1}], error: null}))
-      cyre.action({id: 'orders/snapshot'})
+      cyre.channel({id: 'orders/snapshot'})
       cyre.on('orders/snapshot', snapshot)
 
       const cloud = useCloud(cyre, {
@@ -341,9 +352,9 @@ describe('useCloud', () => {
       const sb = fakeSupabase()
       const cursor = vi.fn()
       const online = vi.fn()
-      cyre.action({id: 'ui/cursor'})
+      cyre.channel({id: 'ui/cursor'})
       cyre.on('ui/cursor', cursor)
-      cyre.action({id: 'ui/online'})
+      cyre.channel({id: 'ui/online'})
       cyre.on('ui/online', online)
 
       useCloud(cyre, {
@@ -397,12 +408,12 @@ describe('useCloud', () => {
       expect(cloud.status().status).toBe('connecting')
     })
 
-    it('cyre.clear() tears every source down', () => {
+    it('control.reset() tears every source down', () => {
       const sb = fakeSupabase()
       useCloud(cyre, {id: 'a', source: supabaseLive(sb.client, {table: 't'})})
       useCloud(cyre, {id: 'b', source: supabaseLive(sb.client, {table: 't'})})
 
-      cyre.clear()
+      control.reset()
       expect(sb.client.removeChannel).toHaveBeenCalledTimes(2)
       expect(cloudState.size()).toBe(0)
     })
@@ -425,9 +436,9 @@ describe('useCloud', () => {
       expect(statuses).toEqual(['connecting', 'live'])
     })
 
-    it('shows up in getMetrics()', () => {
+    it('shows up in metrics()', () => {
       useCloud(cyre, {id: 'metered', source: poll({every: 1000, fetch: () => 1, immediate: false})})
-      const metrics: any = cyre.getMetrics()
+      const metrics: any = control.metrics()
       expect(metrics.stores.cloudSources).toBe(1)
     })
 
@@ -512,7 +523,7 @@ describe('useCloud', () => {
     it('runs a resync function on every subscribe and routes its result', async () => {
       const sb = fakeSupabase()
       const snapshot = vi.fn()
-      cyre.action({id: 'members/snapshot'})
+      cyre.channel({id: 'members/snapshot'})
       cyre.on('members/snapshot', snapshot)
 
       useCloud(cyre, {

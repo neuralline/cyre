@@ -11,27 +11,38 @@
 // claude/cyre-compile-flags.test.ts.
 
 import {describe, it, expect, beforeEach, afterEach} from 'vitest'
-import {cyre} from '../src/compat/v4'
+import {Cyre} from '../src/index'
+import type {CyreControl} from '../src/index'
 import {metricsState} from '../src/context/metrics-state'
 
 describe('Flag Updates - System State Changes', () => {
+  let control: CyreControl | undefined
+
   beforeEach(async () => {
-    cyre.reset()
+    if (control) {
+      await control.shutdown()
+      control = undefined
+    }
+    metricsState.reset()
   })
 
-  afterEach(() => {
-    cyre.reset()
+  afterEach(async () => {
+    if (control) {
+      await control.shutdown()
+      control = undefined
+    }
+    metricsState.reset()
   })
 
-  describe('cyre.init() updates flags', () => {
-    it('should update flags when cyre.init() is called', async () => {
+  describe('Cyre.init() updates flags', () => {
+    it('should update flags when Cyre.init() is called', () => {
       // Initially not initialized
       expect(metricsState.canCall().allowed).toBe(false)
       expect(metricsState.canRegister().allowed).toBe(false)
       expect(metricsState.isOperational().operational).toBe(false)
 
       // Initialize system
-      await cyre.init()
+      control = Cyre.init().control
 
       // Should now be operational
       expect(metricsState.canCall().allowed).toBe(true)
@@ -40,16 +51,16 @@ describe('Flag Updates - System State Changes', () => {
     })
   })
 
-  describe('cyre.lock() updates flags', () => {
-    it('should update flags when cyre.lock() is called', async () => {
-      await cyre.init()
+  describe('control.lock() updates flags', () => {
+    it('should update flags when control.lock() is called', () => {
+      control = Cyre.init().control
 
       // Initially unlocked
       expect(metricsState.canRegister().allowed).toBe(true)
       expect(metricsState.isOperational().operational).toBe(true)
 
       // Lock system
-      cyre.lock()
+      control!.lock()
 
       // Should now be locked
       expect(metricsState.canRegister().allowed).toBe(false)
@@ -64,17 +75,17 @@ describe('Flag Updates - System State Changes', () => {
     })
   })
 
-  describe('cyre.unlock() updates flags', () => {
-    it('should update flags when cyre.unlock() is called', async () => {
-      await cyre.init()
-      cyre.lock()
+  describe('control.unlock() updates flags', () => {
+    it('should update flags when control.unlock() is called', () => {
+      control = Cyre.init().control
+      control!.lock()
 
       // Initially locked
       expect(metricsState.canRegister().allowed).toBe(false)
       expect(metricsState.isOperational().operational).toBe(false)
 
       // Unlock system
-      cyre.unlock()
+      control!.unlock()
 
       // Should now be unlocked
       expect(metricsState.canRegister().allowed).toBe(true)
@@ -82,18 +93,18 @@ describe('Flag Updates - System State Changes', () => {
     })
   })
 
-  describe('cyre.shutdown() updates flags', () => {
-    it('should update flags when cyre.shutdown() is called', async () => {
-      await cyre.init()
+  describe('control.shutdown() updates flags', () => {
+    it('should update flags when control.shutdown() is called', async () => {
+      control = Cyre.init().control
 
       // Initially operational
       expect(metricsState.canCall().allowed).toBe(true)
       expect(metricsState.canRegister().allowed).toBe(true)
       expect(metricsState.isOperational().operational).toBe(true)
 
-      // Shutdown system - this will reset the system, so we check the reset state ({exit: false}: keep the test
-      // runner's process alive)
-      cyre.shutdown({exit: false})
+      // Shutdown system - this resets the system back to default state
+      await control!.shutdown({exit: false})
+      control = undefined
 
       // After shutdown (which calls reset), should be back to default state
       expect(metricsState.canCall().allowed).toBe(false)
@@ -110,8 +121,8 @@ describe('Flag Updates - System State Changes', () => {
       )
     })
 
-    it('should set shutdown flag before resetting', async () => {
-      await cyre.init()
+    it('should set shutdown flag before resetting', () => {
+      control = Cyre.init().control
 
       // Test direct shutdown without reset
       metricsState.shutdown()
@@ -130,30 +141,20 @@ describe('Flag Updates - System State Changes', () => {
     })
   })
 
-  describe('cyre.reset() updates flags', () => {
-    it('should update flags when cyre.reset() is called', async () => {
-      await cyre.init()
-      cyre.lock()
+  describe('control.reset() updates flags', () => {
+    it('should unlock and keep system operational when control.reset() is called', () => {
+      control = Cyre.init().control
+      control!.lock()
 
       // Initially locked
       expect(metricsState.canRegister().allowed).toBe(false)
 
-      // Reset system
-      cyre.reset()
+      // Reset system (clears channels, unlocks, and keeps the instance live)
+      control!.reset()
 
-      // Should be back to default state (not initialized)
-      expect(metricsState.canCall().allowed).toBe(false)
-      expect(metricsState.canCall().messages).toContain(
-        'System not initialized'
-      )
-      expect(metricsState.canRegister().allowed).toBe(false)
-      expect(metricsState.canRegister().messages).toContain(
-        'System not initialized'
-      )
-      expect(metricsState.isOperational().operational).toBe(false)
-      expect(metricsState.isOperational().messages).toContain(
-        'System not initialized'
-      )
+      expect(metricsState.canCall().allowed).toBe(true)
+      expect(metricsState.canRegister().allowed).toBe(true)
+      expect(metricsState.isOperational().operational).toBe(true)
     })
   })
 
@@ -183,9 +184,9 @@ describe('Flag Updates - System State Changes', () => {
   })
 
   describe('Flag precedence and combinations', () => {
-    it('should handle multiple conditions correctly', async () => {
-      await cyre.init()
-      cyre.lock()
+    it('should handle multiple conditions correctly', () => {
+      control = Cyre.init().control
+      control!.lock()
 
       // Locked but initialized
       expect(metricsState.canRegister().allowed).toBe(false)
@@ -194,7 +195,7 @@ describe('Flag Updates - System State Changes', () => {
         'System not initialized'
       )
 
-      // Test direct shutdown (not cyre.shutdown which calls reset)
+      // Test direct shutdown (not control.shutdown which calls reset)
       metricsState.shutdown()
 
       // Shutdown takes precedence over locked

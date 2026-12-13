@@ -1,8 +1,8 @@
 # Changelog
 
-## 5.0.0 (unreleased)
+## 5.0.0
 
-Breaking release. See `MIGRATION.md`; the v4 API remains available as `cyre/compat`. Design: `docs/v5-rfc.md`.
+Breaking release. See `MIGRATION.md`. Design: `docs/v5-rfc.md`.
 
 ### Breaking
 
@@ -22,14 +22,20 @@ Breaking release. See `MIGRATION.md`; the v4 API remains available as `cyre/comp
   restores the v4 behavior per channel).
 - **`control.clear()`** resets payloads to defaults; **`control.reset()`** removes every channel; **`control.shutdown()`**
   no longer ends the process unless called with `{exit: true}`.
-- **Subpath entries.** `cyre/schedule`, `cyre/orchestration`, `cyre/metrics`, `cyre/schema`, `cyre/cloud`, `cyre/compat`.
-  The core entry no longer contains them: the minified core bundle is 97.5 KB, down from 135 KB.
-- Removed from the public object: `status()`, root `path()` (branches keep `path()`), `getPrevious`/`hasChanged`
+- **Subpath entries.** `cyre/schedule`, `cyre/orchestration`, `cyre/metrics`, `cyre/schema`, `cyre/cloud`.
+  The core entry no longer contains them, keeping the core bundle lean with shared ESM chunks across all subpaths.
+- Removed from the public object: `status()`, `getPrevious`/`hasChanged`
   (`cyre.get(id).prevReq`, `distinct()`), `getHistory` (`cyre.history(id)`), `dispatchTimeout` (`timeout`),
-  `errorStrategy: 'retry'` (`retry`). `useCollective` and `useGroup` live in `cyre/compat` only.
+  `errorStrategy: 'retry'` (`retry`), `useCollective`, and `useGroup`. (`path()` exists on every node; root returns `''`.)
 
 ### Added
 
+- **Declared `link`.** `cyre.channel({id, link: 'next/id'})` sends the handler's result to the next channel after a
+  successful run; `link: result => id | undefined` routes by the result; `link: {to, map}` reshapes it. A handler's own
+  `link()` overrides it; a multi-handler channel links its collected result once. `isLink(value)` (tests) tells a chain
+  signal from data.
+- **A link to an unregistered channel fails** (`status: 'failed'`, `error: 'link-target-missing'`) instead of returning
+  the link object as data; locking a node warns about static `link` targets that don't exist.
 - **Held work.** `channel({id, load})`: the first call that finds no handler runs `load()` (e.g. import and create a panel)
   and is then dispatched to it. `branch(id, {load, lockAfterLoad?})`: the first call to an unregistered id under the
   branch loads it, locks it (soft) and takes the call; `branch.load()` prefetches. Loaders run once; a failure is
@@ -54,6 +60,14 @@ Breaking release. See `MIGRATION.md`; the v4 API remains available as `cyre/comp
 - Registration messages say "Channel registered/updated".
 - Core no longer imports schedule, orchestration or cloud: they register with the control plane
   (`context/control-state.ts`) when loaded.
+
+### Performance
+
+- Concurrency queues hand slots over in O(1) (they used `Array.shift()`, O(n) per handover): 20,000 queued calls on a
+  `concurrency` channel went from 57k to 179k calls/s.
+- A channel `timeout` no longer arms a timer for a handler that returns synchronously, and a timer that is needed costs one
+  promise instead of three: overhead on the fast path went from 32% to 13%.
+- `demo/v5-speed-demo.ts` (`pnpm benchmark:v5`): speed, concurrency, retry, held work, locks and mixed load on the v5 API.
 
 ### Docs
 

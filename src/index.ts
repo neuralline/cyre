@@ -114,10 +114,10 @@ CYRE TODO:
 
 // v5 core entry. Schedule, orchestration, metrics, the schema builder and
 // cloud are subpath exports (cyre/schedule, cyre/orchestration,
-// cyre/metrics, cyre/schema, cyre/cloud); the v4 API is cyre/compat.
+// cyre/metrics, cyre/schema, cyre/cloud).
 import {Cyre, VERSION} from './components/cyre-control'
 import {cyre} from './components/cyre-node'
-import {link} from './components/cyre-dispatch'
+import {link, isLink} from './components/cyre-dispatch'
 import {
   schema,
   required,
@@ -140,6 +140,7 @@ export {
   Cyre, // Cyre.init(settings) -> {cyre, control}
   cyre, // public handle of the instance - import it anywhere
   link, // return link(id, payload) from a handler to chain to another channel
+  isLink, // is this value a link() chain signal? (tests)
   // pipe operators
   schema,
   required,
@@ -175,6 +176,7 @@ export type {
   EventHandler,
   InitResult,
   InterceptHooks,
+  LinkTarget,
   LockOptions,
   Operator,
   RegisterResult,

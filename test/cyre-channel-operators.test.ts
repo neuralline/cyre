@@ -6,24 +6,40 @@ import {
   beforeEach,
   afterEach,
   vi,
-  beforeAll
+  beforeAll,
+  afterAll
 } from 'vitest'
-import {cyre} from '../src/compat/v4'
-import type {CyreResponse, ActionPayload} from '../src/types/core'
+import {
+  Cyre,
+  cyre,
+  required,
+  schema,
+  when,
+  select,
+  map,
+  distinct
+} from '../src/index'
+import type {CyreControl} from '../src/index'
 
 describe('Cyre Channel Operators and Talents', () => {
-  beforeAll(async () => {
-    await cyre.init()
+  let control: CyreControl
+
+  beforeAll(() => {
+    const res = Cyre.init()
+    control = res.control!
   })
 
-  beforeEach(async () => {
-    cyre.clear()
-    await cyre.init()
+  beforeEach(() => {
+    control.reset()
   })
 
   afterEach(() => {
     vi.clearAllTimers()
-    cyre.clear()
+    control.reset()
+  })
+
+  afterAll(async () => {
+    await control.shutdown()
   })
 
   describe('Protection Talents', () => {
@@ -39,7 +55,7 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should throttle rapid calls', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'throttled-action',
           throttle: 1000
         })
@@ -68,7 +84,7 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should calculate remaining throttle time correctly', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'throttle-timing',
           throttle: 2000
         })
@@ -106,7 +122,7 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should debounce rapid calls and resolve once with the real result', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'debounced-action',
           debounce: 500
         })
@@ -135,7 +151,7 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should validate debounce mechanism without maxWait timing', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'debounce-validation',
           debounce: 1000
         })
@@ -172,7 +188,7 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should buffer calls with overwrite strategy', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'buffered-overwrite',
           buffer: {window: 1000, strategy: 'overwrite'}
         })
@@ -199,7 +215,7 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should buffer calls with append strategy', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'buffered-append',
           buffer: {window: 500, strategy: 'append'}
         })
@@ -229,7 +245,7 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should block channel execution when enabled', async () => {
         const handler = vi.fn()
 
-        const result = cyre.action({
+        const result = cyre.channel({
           id: 'blocked-action',
           block: true
         })
@@ -242,7 +258,7 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should allow execution when block is false', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'unblocked-action',
           block: false
         })
@@ -260,9 +276,9 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should require payload when enabled', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'required-action',
-          required: true
+          pipe: [required()]
         })
         cyre.on('required-action', handler)
 
@@ -309,9 +325,9 @@ describe('Cyre Channel Operators and Talents', () => {
           return {ok: false, errors: ['Invalid user data']}
         })
 
-        cyre.action({
+        cyre.channel({
           id: 'schema-validation',
-          schema: mockSchema
+          pipe: [schema(mockSchema)]
         })
         cyre.on('schema-validation', handler)
 
@@ -341,9 +357,9 @@ describe('Cyre Channel Operators and Talents', () => {
           }
         }))
 
-        cyre.action({
+        cyre.channel({
           id: 'schema-transform',
-          schema: transformingSchema
+          pipe: [schema(transformingSchema)]
         })
         cyre.on('schema-transform', handler)
 
@@ -361,9 +377,9 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should only execute when condition is met', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'conditional-action',
-          condition: (payload: any) => payload.enabled === true
+          pipe: [when((payload: any) => payload.enabled === true)]
         })
         cyre.on('conditional-action', handler)
 
@@ -382,17 +398,20 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should handle condition function errors', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'error-condition',
-          condition: (payload: any) => {
-            throw new Error('Condition evaluation failed')
-          }
+          pipe: [
+            when((payload: any) => {
+              throw new Error('Condition evaluation failed')
+            })
+          ]
         })
         cyre.on('error-condition', handler)
 
         const result = await cyre.call('error-condition', {test: 'data'})
         expect(result.ok).toBe(false)
-        expect(result.message).toContain('Condition execution failed')
+        expect(result.message).toContain('when threw')
+        expect(result.message).toContain('Condition evaluation failed')
         expect(handler).not.toHaveBeenCalled()
       })
     })
@@ -401,9 +420,9 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should extract specific data from payload', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'selector-action',
-          selector: (payload: any) => payload.user.email
+          pipe: [select((payload: any) => payload.user.email)]
         })
         cyre.on('selector-action', handler)
 
@@ -431,17 +450,20 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should handle selector function errors', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'error-selector',
-          selector: (payload: any) => {
-            throw new Error('Selector failed')
-          }
+          pipe: [
+            select((payload: any) => {
+              throw new Error('Selector failed')
+            })
+          ]
         })
         cyre.on('error-selector', handler)
 
         const result = await cyre.call('error-selector', {test: 'data'})
         expect(result.ok).toBe(false)
-        expect(result.message).toContain('Selector execution failed')
+        expect(result.message).toContain('select threw')
+        expect(result.message).toContain('Selector failed')
         expect(handler).not.toHaveBeenCalled()
       })
     })
@@ -450,14 +472,16 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should transform payload before execution', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'transform-action',
-          transform: (payload: any) => ({
-            ...payload,
-            processed: true,
-            timestamp: Date.now(),
-            upperName: payload.name.toUpperCase()
-          })
+          pipe: [
+            map((payload: any) => ({
+              ...payload,
+              processed: true,
+              timestamp: Date.now(),
+              upperName: payload.name.toUpperCase()
+            }))
+          ]
         })
         cyre.on('transform-action', handler)
 
@@ -475,17 +499,20 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should handle transform function errors', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'error-transform',
-          transform: (payload: any) => {
-            throw new Error('Transform failed')
-          }
+          pipe: [
+            map((payload: any) => {
+              throw new Error('Transform failed')
+            })
+          ]
         })
         cyre.on('error-transform', handler)
 
         const result = await cyre.call('error-transform', {test: 'data'})
         expect(result.ok).toBe(false)
-        expect(result.message).toContain('Transform execution failed')
+        expect(result.message).toContain('map threw')
+        expect(result.message).toContain('Transform failed')
         expect(handler).not.toHaveBeenCalled()
       })
     })
@@ -494,9 +521,9 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should skip execution when payload unchanged', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'change-detection',
-          detectChanges: true,
+          pipe: [distinct()],
           payload: {initial: 'value'}
         })
         cyre.on('change-detection', handler)
@@ -521,9 +548,9 @@ describe('Cyre Channel Operators and Talents', () => {
       it('should handle object comparison correctly', async () => {
         const handler = vi.fn()
 
-        cyre.action({
+        cyre.channel({
           id: 'object-change-detection',
-          detectChanges: true
+          pipe: [distinct()]
         })
         cyre.on('object-change-detection', handler)
 
@@ -563,21 +590,23 @@ describe('Cyre Channel Operators and Talents', () => {
       const executionOrder: string[] = []
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'pipeline-order',
-        required: true,
-        selector: (payload: any) => {
-          executionOrder.push('selector')
-          return payload.data
-        },
-        condition: (payload: any) => {
-          executionOrder.push('condition')
-          return payload.length > 0
-        },
-        transform: (payload: any) => {
-          executionOrder.push('transform')
-          return payload.toUpperCase()
-        }
+        pipe: [
+          required(),
+          select((payload: any) => {
+            executionOrder.push('selector')
+            return payload.data
+          }),
+          when((payload: any) => {
+            executionOrder.push('condition')
+            return payload.length > 0
+          }),
+          map((payload: any) => {
+            executionOrder.push('transform')
+            return payload.toUpperCase()
+          })
+        ]
       })
       cyre.on('pipeline-order', handler)
 
@@ -592,20 +621,22 @@ describe('Cyre Channel Operators and Talents', () => {
       const executionOrder: string[] = []
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'pipeline-failure',
-        selector: (payload: any) => {
-          executionOrder.push('selector')
-          return payload.data
-        },
-        condition: (payload: any) => {
-          executionOrder.push('condition')
-          return false // This will block execution
-        },
-        transform: (payload: any) => {
-          executionOrder.push('transform')
-          return payload.toUpperCase()
-        }
+        pipe: [
+          select((payload: any) => {
+            executionOrder.push('selector')
+            return payload.data
+          }),
+          when((payload: any) => {
+            executionOrder.push('condition')
+            return false // This will block execution
+          }),
+          map((payload: any) => {
+            executionOrder.push('transform')
+            return payload.toUpperCase()
+          })
+        ]
       })
       cyre.on('pipeline-failure', handler)
 
@@ -621,20 +652,26 @@ describe('Cyre Channel Operators and Talents', () => {
     it('should handle complex talent combinations', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'complex-pipeline',
-        required: true,
-        schema: vi.fn().mockImplementation(data => ({
-          ok: true,
-          data: {...data, validated: true}
-        })),
-        selector: (payload: any) => payload.items,
-        condition: (payload: any) =>
-          Array.isArray(payload) && payload.length > 0,
-        transform: (payload: any) =>
-          payload
-            .filter((item: any) => item.active)
-            .map((item: any) => ({...item, processed: true}))
+        pipe: [
+          required(),
+          schema(
+            vi.fn().mockImplementation(data => ({
+              ok: true,
+              data: {...data, validated: true}
+            }))
+          ),
+          select((payload: any) => payload.items),
+          when(
+            (payload: any) => Array.isArray(payload) && payload.length > 0
+          ),
+          map((payload: any) =>
+            payload
+              .filter((item: any) => item.active)
+              .map((item: any) => ({...item, processed: true}))
+          )
+        ]
       })
       cyre.on('complex-pipeline', handler)
 
@@ -660,7 +697,7 @@ describe('Cyre Channel Operators and Talents', () => {
     it('should use fast path for actions without talents', async () => {
       const handler = vi.fn()
 
-      const result = cyre.action({
+      const result = cyre.channel({
         id: 'fast-path-action'
       })
 
@@ -676,10 +713,12 @@ describe('Cyre Channel Operators and Talents', () => {
     it('should use pipeline path for actions with talents', async () => {
       const handler = vi.fn()
 
-      const result = cyre.action({
+      const result = cyre.channel({
         id: 'pipeline-action',
-        required: true,
-        transform: (payload: any) => ({...payload, processed: true})
+        pipe: [
+          required(),
+          map((payload: any) => ({...payload, processed: true}))
+        ]
       })
 
       expect(result.ok).toBe(true)
@@ -696,18 +735,20 @@ describe('Cyre Channel Operators and Talents', () => {
     it('should provide detailed error messages for talent failures', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'error-details',
-        condition: (payload: any) => {
-          throw new Error('Custom condition error')
-        }
+        pipe: [
+          when((payload: any) => {
+            throw new Error('Custom condition error')
+          })
+        ]
       })
       cyre.on('error-details', handler)
 
       const result = await cyre.call('error-details', {test: 'data'})
 
       expect(result.ok).toBe(false)
-      expect(result.message).toContain('Condition execution failed')
+      expect(result.message).toContain('when threw')
       expect(result.message).toContain('Custom condition error')
     })
 
@@ -715,9 +756,9 @@ describe('Cyre Channel Operators and Talents', () => {
       const handler = vi.fn()
 
       // Schema returning non-object result
-      cyre.action({
+      cyre.channel({
         id: 'invalid-schema',
-        schema: vi.fn().mockReturnValue('invalid-result')
+        pipe: [schema(vi.fn().mockReturnValue('invalid-result'))]
       })
       cyre.on('invalid-schema', handler)
 
@@ -733,11 +774,13 @@ describe('Cyre Channel Operators and Talents', () => {
     it('should handle null and undefined in talent functions', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'null-handling',
-        selector: (payload: any) => null,
-        condition: (payload: any) => payload !== null,
-        transform: (payload: any) => payload || 'default'
+        pipe: [
+          select((payload: any) => null),
+          when((payload: any) => payload !== null),
+          map((payload: any) => payload || 'default')
+        ]
       })
       cyre.on('null-handling', handler)
 
@@ -751,14 +794,16 @@ describe('Cyre Channel Operators and Talents', () => {
     it('should handle circular references in transforms', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'circular-transform',
-        transform: (payload: any) => {
-          // Create circular reference
-          const result = {...payload}
-          result.self = result
-          return {data: payload.data, safe: true} // Return safe object
-        }
+        pipe: [
+          map((payload: any) => {
+            // Create circular reference
+            const result = {...payload}
+            result.self = result
+            return {data: payload.data, safe: true} // Return safe object
+          })
+        ]
       })
       cyre.on('circular-transform', handler)
 
@@ -770,12 +815,14 @@ describe('Cyre Channel Operators and Talents', () => {
     it('should validate async talent behavior', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'async-talent-test',
-        condition: async (payload: any) => {
-          await new Promise(resolve => setTimeout(resolve, 10))
-          return payload.allowed === true
-        }
+        pipe: [
+          when((async (payload: any) => {
+            await new Promise(resolve => setTimeout(resolve, 10))
+            return payload.allowed === true
+          }) as any)
+        ]
       })
       cyre.on('async-talent-test', handler)
 

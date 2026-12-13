@@ -2,7 +2,7 @@
 
 > Neural Line - Reactive Event Manager
 > C.Y.R.E ~/`SAYER`/
-> Version 5.0.0 · upgrading from v4? See [MIGRATION.md](MIGRATION.md) - the v4 API still works as `cyre/compat`
+> Version 5.0.0 · upgrading from v4? See [MIGRATION.md](MIGRATION.md)
 
 **A zero-dependency, channel-based reactive event manager for Node and the browser. Create the instance once with `Cyre.init()`, register a channel with `cyre.channel()`, subscribe with `cyre.on()`, trigger it with `cyre.call()`. Built-in protections (throttle, debounce, buffer), an ordered operator pipe (schema, when, select, map, distinct), a hand-rolled scheduler ("TimeKeeper") with drift compensation and calendar/cron support, multi-handler dispatch strategies, and a workflow orchestration engine - all with no external dependencies, designed to run 24/7.**
 
@@ -74,7 +74,6 @@ interface CyreResponse<T = any> {
   status: CallStatus // 'executed' | 'skipped' | 'throttled' | 'scheduled' | 'failed' | 'rejected' | 'cancelled'
   payload: T // the handler's return value (or null)
   message: string // why - e.g. 'Throttled - retry available in 420ms'
-  status?: 'executed' | 'failed' | 'skipped' | 'throttled' | 'scheduled' | 'rejected' | 'cancelled'
   error?: boolean | string
   metadata?: {executionTime?: number; intraLink?: {...}; validationErrors?: string[]; ...}
 }
@@ -95,9 +94,9 @@ if (res.status === 'skipped') return // condition not met / nothing changed - no
 - **Zero dependencies** - the whole engine, scheduler, schema builder, and orchestration system ship with nothing else pulled in.
 - **Compile-once, execute-cheap** - `cyre.channel()` pre-computes which protections, pipe operators and scheduling a channel needs at registration time (`_hasFastPath`/`_pipeline`), so a plain channel with no protections skips straight to dispatch with no redundant checks on every call.
 - **Built-in protections** - throttle, debounce, buffer and concurrency per channel, plus an ordered operator pipe: schema validation, `when`/`select`/`map`, and change detection (`distinct`).
-- **A real scheduler, not `setTimeout` soup** - TimeKeeper runs every `delay`/`interval`/`repeat` action (and every orchestration `time`/`condition` trigger) through one global, drift-compensated, precision-tiered engine. `cyre.schedule` layers calendar-correct time-of-day/cron/date scheduling with IANA timezone and DST handling on top of that.
+- **A real scheduler, not `setTimeout` soup** - TimeKeeper runs every `delay`/`interval`/`repeat` action (and every orchestration `time`/`condition` trigger) through one global, drift-compensated, precision-tiered engine. `cyre/schedule` layers calendar-correct time-of-day/cron/date scheduling with IANA timezone and DST handling on top of that.
 - **Multiple dispatch strategies** - a channel with more than one handler can run them `parallel`, `sequential`, `race`, or `waterfall`, each with configurable error handling and result collection.
-- **Workflow orchestration** - `cyre.orchestration` chains multiple channels into `action`/`condition`/`parallel`/`sequential`/`loop` steps, driven by time, condition-poll, or channel-subscription triggers.
+- **Workflow orchestration** - `cyre/orchestration` chains multiple channels into `action`/`condition`/`parallel`/`sequential`/`loop` steps, driven by time, condition-poll, or channel-subscription triggers.
 - **Runs 24/7** - designed to sit in a long-running Node process or browser tab without leaking timers or state; `control.shutdown()`/`control.reset()` tear everything down cleanly for the cases where you do want to stop it.
 - **A crashing handler can't crash your process** - a handler that throws (even with no `try`/`catch` of its own) is contained at the dispatch layer and comes back as `{ok: false, message}`. The resilience benchmark fires 500 unguarded throws in a row and the process stays alive and responsive throughout.
 - **Every channel is also state** - `cyre.get(id)` returns the channel's last request, previous request, last response and counters, so a channel doubles as a small observable store with no extra library.
@@ -114,8 +113,8 @@ if (res.status === 'skipped') return // condition not met / nothing changed - no
 | Payload validation                 | manual                     | manual                 | built-in `schema()` operator               |
 | Result of an emit                  | none (fire-and-forget)     | stream value           | awaited `CyreResponse` with `ok`/`message` |
 | Handler throws                     | can crash / unhandled      | errors the stream      | contained, reported as `ok: false`         |
-| Timers, intervals, cron, timezones | `setInterval` + a cron lib | `interval()`/`timer()` | TimeKeeper + `cyre.schedule`               |
-| Multi-step workflows               | glue code                  | `pipe`/`switchMap`     | `cyre.orchestration`                       |
+| Timers, intervals, cron, timezones | `setInterval` + a cron lib | `interval()`/`timer()` | TimeKeeper + `cyre/schedule`               |
+| Multi-step workflows               | glue code                  | `pipe`/`switchMap`     | `cyre/orchestration`                       |
 | Load shedding under stress         | none                       | none                   | breathing system + `priority`              |
 | Dependencies                       | 0                          | 1                      | **0**                                      |
 
@@ -125,8 +124,9 @@ Cyre is a good fit for UI event wiring, IoT/telemetry ingestion, rate-limited AP
 
 CYRE ships two separate benchmarks, each answering a different question:
 
-- **`npm run benchmark`** ([`demo/benchmark.ts`](demo/benchmark.ts)) - resilience under bad usage, not raw speed: an unprotected baseline, `throttle`/`detectChanges` rejecting a tight-loop burst, defensive handlers surviving malformed payloads, and - most importantly - a handler that throws with **no** user-side `try`/`catch` still being contained by Cyre's dispatch layer rather than crashing the process. Every figure comes from a real, awaited `cyre.call()` round trip timed with `performance.now()`.
+- **`npm run benchmark`** ([`demo/benchmark.ts`](demo/benchmark.ts)) - resilience under bad usage, not raw speed: an unprotected baseline, `throttle`/`distinct()` rejecting a tight-loop burst, defensive handlers surviving malformed payloads, and - most importantly - a handler that throws with **no** user-side `try`/`catch` still being contained by Cyre's dispatch layer rather than crashing the process. Every figure comes from a real, awaited `cyre.call()` round trip timed with `performance.now()`.
 - **`npm run benchmark:speed`** ([`demo/speed-test-demo.ts`](demo/speed-test-demo.ts)) - raw throughput: the fast path, the full compiled pipeline, each dispatch strategy, and throttle/debounce/buffer overhead.
+- **`npm run benchmark:v5`** ([`demo/v5-speed-demo.ts`](demo/v5-speed-demo.ts)) - the v5 API end to end in ~5 s: registration cost, fast path (sequential, concurrent, batched), pipe operators, protections, concurrency limits, retry, dispatch strategies, `link()` chains, call options, interceptors, locks, held channels and branches, and a mixed 60-channel burst. Counts calls *handled* per second, so a guard that refuses 99% of calls is measured by how fast it answers.
 
 Numbers vary meaningfully by JS runtime - a real run comparing Node and Bun on the same machine saw the fast path range from roughly **270k to 700k operations/second** depending on runtime and call pattern (sequential vs. concurrent), with `parallel` dispatch consistently the slowest of the four multi-handler strategies on both runtimes. Run both yourself against your target runtime and hardware rather than relying on a single published number.
 
@@ -338,11 +338,11 @@ cyre.channel({
 
 ### TimeKeeper Internals
 
-TimeKeeper is Cyre's single global scheduler ("Quartz engine") - every `delay`/`interval`/`repeat` action, every `cyre.schedule` trigger, and every orchestration `time`/`condition` trigger is scheduled through it rather than getting its own raw `setTimeout`. A few things worth knowing before relying on precise timing:
+TimeKeeper is Cyre's single global scheduler ("Quartz engine") - every `delay`/`interval`/`repeat` action, every `cyre/schedule` trigger, and every orchestration `time`/`condition` trigger is scheduled through it rather than getting its own raw `setTimeout`. A few things worth knowing before relying on precise timing:
 
 - **Two precision tiers, not three.** Timers due sooner than `HIGH_PRECISION_THRESHOLD` (1016ms) run on a tight polling loop for sub-millisecond accuracy; everything else uses a bounded sleep. There is no separate "chunked" tier for very long intervals - a multi-minute `delay`/`interval` is handled by the engine's own internal poll bound (it never sleeps longer than roughly `TIMING.RECUPERATION`, ~60s, at a stretch), so a long timer just survives multiple wake-cycles before it's actually due rather than needing any special-casing on your end.
 - **Reentrancy-safe.** A slow handler on a fast-repeating timer will not be invoked again by the next tick before the previous call settles - each timer id is tracked while its callback is in flight.
-- **`control.pause(id)` / `control.resume(id)`** pause and resume a specific timer (or, with no id, the whole system) without losing its schedule - resuming picks the interval back up rather than restarting it. This works transparently across plain channel timers, `cyre.schedule` tasks, and orchestration triggers - `pause`/`resume` figure out which subsystem owns the id and delegate to it.
+- **`control.pause(id)` / `control.resume(id)`** pause and resume a specific timer (or, with no id, the whole system) without losing its schedule - resuming picks the interval back up rather than restarting it. This works transparently across plain channel timers, `cyre/schedule` tasks, and orchestration triggers - `pause`/`resume` figure out which subsystem owns the id and delegate to it.
 - **TimeKeeper is not the error handler.** A handler that throws is reported via `sensor` and does not derail the rest of that timer's repeat schedule - retry/backoff/circuit-breaking, if you need it, is your application's concern (or `metricsState`'s, for system-wide stress), not TimeKeeper's.
 - **TimeKeeper doesn't decide when to stop running.** The engine adapts its own polling rate to load and to how many/what kind of timers are active, but whether the whole system should idle down is `metricsState`'s call, not something TimeKeeper does on its own. It also stretches a scheduled channel's own interval slightly under real stress (`scheduleNext()`'s `stressFactor = 1 + stress.combined * 0.1`) - see [Tuning breathing behavior](#tuning-breathing-behavior-cyreinitsettings) below for how that stress value itself is configured.
 
@@ -388,21 +388,45 @@ A trigger can also run a custom function or trigger a full orchestration (`orche
 
 ### Chaining with `link()`
 
-A handler triggers the next step in a chain by returning `link(id, payload)`. No `cyre.call()` is needed inside the handler. Chaining works the same in small and large apps. Its main advantage is **testability**: the factory handler's return value is a plain object you can assert in a unit test without mocking the next hop.
+A step hands off to the next channel in one of two ways. No `cyre.call()` is needed inside the handler, and both stay **testable**: the handler's return value is a plain object you assert without mocking the next hop.
+
+**Declared on the channel** - the wiring is visible in the config, and the handler returns plain data:
+
+```typescript
+cyre.channel([
+  {id: 'scene/select', link: 'scene/selected'},                                // always
+  {id: 'data/validate', link: r => (r.valid ? 'data/process' : 'data/reject')}, // routed by the result
+  {id: 'file/save', link: {to: 'file/saved', map: r => ({path: r.path})}}       // routed and reshaped
+])
+
+cyre.on('scene/select', ({heading, ordinal}) => ({key: `${ordinal}:${heading}`, heading}))
+```
+
+A route function that returns `undefined` means "don't chain".
+
+**Returned by the handler** - when the handler itself decides:
 
 ```typescript
 import {link} from 'cyre'
 
 cyre.on('validate-data', payload => {
   const isValid = validate(payload)
-  // return link() to trigger the next channel - test this return value directly
   return link(isValid ? 'process-data' : 'handle-error', {...payload, isValid})
 })
-
-cyre.on('process-data', payload => ({processed: true, result: payload}))
 ```
 
-Only `link()` chains. A handler that returns domain data shaped like `{id, payload}` (say `{id: 'user-1'}` where `user-1` is also a channel) gets that object back untouched. v4 treated any such return value as a chain signal; set `intraLink: true` on a channel to keep that behavior. `link()` only chains to a registered channel id. Chains are depth-limited (10 hops) to catch an accidental cycle, and the response's `metadata.intraLink`/`metadata.chainResult` fields show what a chain did.
+Testing either form:
+
+```typescript
+import {isLink} from 'cyre'
+
+expect(isLink(validateData(bad))).toBe(true)                        // the handler chains...
+expect(validateData(bad)).toMatchObject({id: 'handle-error'})       // ...to here
+const res = await cyre.call('scene/select', {heading: 'INT. KITCHEN', ordinal: 4})
+res.metadata.chainResult.payload                                     // what the next channel returned
+```
+
+Rules: only a successful call chains; a handler's own `link()` overrides the channel's declared `link`; a multi-handler channel links its collected result once. **A link to a channel that is not registered fails** (`status: 'failed'`, `error: 'link-target-missing'`) instead of handing the link object back as data, and locking a node warns about any static `link` target that doesn't exist. A handler that returns domain data shaped like `{id, payload}` (say `{id: 'user-1'}`) gets it back untouched - v4 treated that as a chain signal; set `intraLink: true` on a channel to keep v4 behavior. Chains stop after 10 hops (cycle guard), and the response's `metadata.intraLink` / `metadata.chainResult` show what a chain did.
 
 ## Functional Cyre with hooks
 
@@ -427,7 +451,7 @@ Channel identity in Cyre is the id string — **same global id, same store entry
 
 ### useCyre Hook
 
-`useCyre` wraps `cyre.action`/`cyre.on`/`cyre.call`/`cyre.get`/`cyre.forget` for one channel on the root `cyre` instance or a branch.
+`useCyre` wraps `cyre.channel`/`cyre.on`/`cyre.call`/`cyre.get`/`cyre.forget` for one channel on the root `cyre` instance or a branch.
 
 **Preferred outpost pattern** — commission at boot, bind once at module scope:
 
@@ -620,7 +644,7 @@ cyre.on('waterfall-demo', payload => payload * 2)
 const res = await cyre.call('waterfall-demo', 3) // (3+1)*2 = 8
 ```
 
-**Error handling across strategies.** `errorStrategy` controls what happens when a handler throws: `'fail-fast'` stops immediately and the whole call fails; `'continue'` (the default for `parallel`/`sequential`) keeps going through the remaining handlers and reports a partial result. All four multi-handler strategies (including `waterfall`, as of the current implementation) track this consistently - the response's `message` reports `"X/Y handlers succeeded"` when some failed, `metadata.failedHandlers`/`metadata.successfulHandlers` give you the exact counts, and `ok` is `true` only when at least one handler succeeded. `'continue'` decides whether the remaining handlers still run after a failure, not whether the call counts as a success: if every handler throws, the call is `ok: false`. A `dispatchTimeout` set on a channel also applies when it has a single handler.
+**Error handling across strategies.** `errorStrategy` controls what happens when a handler throws: `'fail-fast'` stops immediately and the whole call fails; `'continue'` (the default for `parallel`/`sequential`) keeps going through the remaining handlers and reports a partial result. All four multi-handler strategies (including `waterfall`, as of the current implementation) track this consistently - the response's `message` reports `"X/Y handlers succeeded"` when some failed, `metadata.failedHandlers`/`metadata.successfulHandlers` give you the exact counts, and `ok` is `true` only when at least one handler succeeded. `'continue'` decides whether the remaining handlers still run after a failure, not whether the call counts as a success: if every handler throws, the call is `ok: false`. A `timeout` set on a channel also applies when it has a single handler.
 
 ```typescript
 cyre.channel({
@@ -745,10 +769,6 @@ orchestration.forget('incident-response')
 ```
 
 Step types: `action` (call one or more `targets`), `condition` (a predicate; `onError: 'abort'` stops the workflow), `parallel`/`sequential`/`loop` (each takes nested `steps`, not `targets`). A `loop` step's `iterations` defaults to 3 if omitted, and is configurable per step. `orchestration.keep()` is subject to the root lock the same way `cyre.channel()`/`cyre.on()` are - register every orchestration before locking the system.
-
-### Multi-participant coordination with `useCollective`
-
-`useCollective` is deprecated in v5 and lives only in `cyre/compat` (`import {useCollective} from 'cyre/compat'`). It is outside the core channel model and will move to its own package or be removed.
 
 ### Tuning breathing behavior (`Cyre.init(settings)`)
 
@@ -1043,11 +1063,11 @@ pnpm install
 pnpm tsx demo/validation-pipeline-demo.ts   # or: bun demo/validation-pipeline-demo.ts
 ```
 
-Most demos import straight from `../src`, so they run against your working copy with no build step. A few (`buffer-window-demo.ts`, `cyre-claims-audit.ts`, `orbital-command.ts`) import from the package name `cyre` the way a real consumer would - run `pnpm build` first so they pick up current `dist/`. [`cyre-hooks-reliability.ts`](demo/cyre-hooks-reliability.ts) uses the same `cyre` import but is not listed in the tables below.
-
 ### Start here
 
-[`v5-quick-start.ts`](demo/v5-quick-start.ts) is the v5 API in one file: `Cyre.init`, `control`, `channel` + `pipe`, `link()`, branches and locks, call options, `clear` vs `reset`. The other demos predate v5 and import `../src/compat/v4` (the v4 API on the v5 engine); they run unchanged.
+[`v5-quick-start.ts`](demo/v5-quick-start.ts) is the v5 API in one file: `Cyre.init`, `control`, `channel` + `pipe`, `link()`, branches and locks, call options, `clear` vs `reset`. [`v5-speed-demo.ts`](demo/v5-speed-demo.ts) (`pnpm benchmark:v5`) exercises the full v5 surface under load.
+
+> Note: the other scripts in `demo/` were written for v4 and have not yet been migrated to v5.
 
 | Demo                                                          | What it shows                                                                                                                                                               |
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1080,8 +1100,8 @@ Most demos import straight from `../src`, so they run against your working copy 
 | Demo                                                                                      | What it shows                                                                                                                                  |
 | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`timekeeper-limits-demo.ts`](demo/timekeeper-limits-demo.ts)                             | TimeKeeper under stress: sub-second precision, very long intervals, concurrent timers, finite/infinite repeat, pause/resume, error resilience. |
-| [`calendar-scheduling-demo.ts`](demo/calendar-scheduling-demo.ts)                         | `cyre.schedule`: 5-field cron, IANA timezones and DST, one-off dates, weekday-restricted daily triggers.                                       |
-| [`orchestration-scheduling-demo.ts`](demo/orchestration-scheduling-demo.ts)               | `cyre.orchestration` feature by feature: triggers, each step type, condition-abort.                                                            |
+| [`calendar-scheduling-demo.ts`](demo/calendar-scheduling-demo.ts)                         | `cyre/schedule`: 5-field cron, IANA timezones and DST, one-off dates, weekday-restricted daily triggers.                                       |
+| [`orchestration-scheduling-demo.ts`](demo/orchestration-scheduling-demo.ts)               | `cyre/orchestration` feature by feature: triggers, each step type, condition-abort.                                                            |
 | [`orchestration-incident-response-demo.ts`](demo/orchestration-incident-response-demo.ts) | The same pieces composed into one incident-response workflow.                                                                                  |
 | [`orchestration-demo.ts`](demo/orchestration-demo.ts)                                     | An e-commerce order pipeline with error handling and monitoring.                                                                               |
 | [`system-integration-demo.ts`](demo/system-integration-demo.ts)                           | How schedule and orchestration share TimeKeeper's timeline with core channels (`pause`/`resume` across subsystems).                            |
@@ -1094,7 +1114,7 @@ Most demos import straight from `../src`, so they run against your working copy 
 | [`use-branch-demo.ts`](demo/use-branch-demo.ts) / [`multi-depth-branch-demo.ts`](demo/multi-depth-branch-demo.ts) | Branches nested several levels deep, ids and paths at each level.                           |
 | [`path-system-demo.ts`](demo/path-system-demo.ts)                                                                 | The hierarchical path engine: pattern matching and bulk operations.                         |
 | [`id-path-collision-demo.ts`](demo/id-path-collision-demo.ts)                                                     | Why you should use `path`/branches instead of typing `/` into an `id`.                      |
-| [`collective-intelligence-demo.ts`](demo/collective-intelligence-demo.ts)                                         | `useCollective`: join/leave, shared state, proposals, voting, consensus, work distribution. |
+| [`collective-intelligence-demo.ts`](demo/collective-intelligence-demo.ts)                                         | Legacy v4 `useCollective` example (removed in v5).                                          |
 | [`demo-hook.ts`](demo/demo-hook.ts)                                                                               | `useCyre` usage patterns as a consumer would write them.                                    |
 
 ### Resilience & performance
@@ -1105,7 +1125,7 @@ Most demos import straight from `../src`, so they run against your working copy 
 | [`speed-test-demo.ts`](demo/speed-test-demo.ts)                     | `npm run benchmark:speed` - calls/sec for the fast path, pipeline, dispatch strategies and guards.        |
 | [`breathing-stress-demo.ts`](demo/breathing-stress-demo.ts)         | The breathing system across idle → critical load, including recuperation and `priority: critical` bypass. |
 | [`channel-fairness-demo.ts`](demo/channel-fairness-demo.ts)         | What happens to healthy channels when one channel is the sole source of overload.                         |
-| [`cyre-init-userconfig-demo.ts`](demo/cyre-init-userconfig-demo.ts) | Tuning breathing rates, stress thresholds and limits with `cyre.init(userConfig)`.                        |
+| [`cyre-init-userconfig-demo.ts`](demo/cyre-init-userconfig-demo.ts) | Tuning breathing rates, stress thresholds and limits with `Cyre.init(userConfig)`.                        |
 | [`cyre-claims-audit.ts`](demo/cyre-claims-audit.ts)                 | Checks this README's claims live and prints CONFIRMED / BROKEN / PARTIAL for each.                        |
 
 ### Full scenarios
@@ -1171,10 +1191,12 @@ control.onError(fn) / control.intercept({before?, after?})
 control.metrics(id?) / control.logLevel(level)
 
 // Chaining
-return link(id, payload)                 // From a handler: call the next channel
+cyre.channel({id, link: 'next/id'})      // Declared: send the result on (or a route function, or {to, map})
+return link(id, payload)                 // From a handler: call the next channel (overrides a declared link)
+isLink(value)                            // Is this a link() signal? (tests)
 ```
 
-Subpath entries share the same engine: `cyre/schedule`, `cyre/orchestration`, `cyre/metrics`, `cyre/schema`, `cyre/cloud`, and `cyre/compat` (the v4 API).
+Subpath entries share the same engine: `cyre/schedule`, `cyre/orchestration`, `cyre/metrics`, `cyre/schema`, and `cyre/cloud`.
 
 ### Hooks & Composable Utilities
 
@@ -1190,7 +1212,7 @@ import {useCloud, poll, supabaseLive} from 'cyre/cloud'
 - `useLog(config)`: subscribe to `sensor`'s log/error stream - see [useLog](#uselog---subscribe-to-the-logerror-stream) above.
 - `findUnused`, `findNeverExecuted`, `hottest`, `slowest`, `errorProne`, `mostGated` (`cyre/metrics`): pure analyzers over `useMetrics().channels()` rows.
 - `log` (alias `sensor`) and `LogLevel`: the library's own structured logger/telemetry surface.
-- `useGroup` and `useCollective`: deprecated, `cyre/compat` only.
+- `useGroup` and `useCollective`: removed in v5.
 
 None of these are React-specific despite sometimes being used from inside React components in these docs - they're plain functions that work in any JS environment.
 
@@ -1227,6 +1249,7 @@ interface ChannelConfig {
   collectResults?: 'first' | 'last' | 'all' | boolean
   timeout?: number // per execution, single- and multi-handler
   retry?: {attempts: number; backoff?: number | ((attempt: number) => number)}
+  link?: string | ((result) => string | undefined) | {to, map?} // declared chain after a successful run
   intraLink?: true // v4 behavior: a returned {id, payload} chains (default: only link())
   load?: () => unknown // Held channel: runs once, on the first call that finds no handler
 
@@ -1238,13 +1261,13 @@ interface ChannelConfig {
 }
 ```
 
-`schema`, `required`, `condition`, `selector`, `transform`, `detectChanges`, `dispatchTimeout` and `path` are v4 fields: `cyre.channel()` rejects them and names the replacement. They still work through `cyre/compat`.
+`schema`, `required`, `condition`, `selector`, `transform`, `detectChanges`, `dispatchTimeout` and `path` are v4 fields: `cyre.channel()` rejects them and names the replacement.
 
 ### Buffer Operator
 
 - `buffer: { window: number, strategy?: 'overwrite' | 'append' | 'ignore', maxSize?: number }`
 - Batches calls within a time window and executes once when the window closes.
-- `strategy: 'ignore'` and `maxSize` are accepted by the type but are **not currently enforced** by the runtime — see [Buffer Usage in cyre.action](#buffer-usage-in-cyrechannel) for the full list of known limitations.
+- `strategy: 'ignore'` and `maxSize` are accepted by the type but are **not currently enforced** by the runtime — see [Buffer Usage in cyre.channel](#buffer-usage-in-cyrechannel) for the full list of known limitations.
 - This is a channel-level (`cyre.channel`) feature only - there is no stream-level equivalent, since `createStream` itself isn't part of the public API today; see [Streams](#streams-createstream---on-hold-not-part-of-the-public-api).
 
 ---

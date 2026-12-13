@@ -1,16 +1,15 @@
 // test/use-metrics.test.ts
 
-import {describe, it, expect, beforeEach, afterEach, beforeAll, vi} from 'vitest'
+import {describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi} from 'vitest'
+import {Cyre, cyre, useBranch, type CyreControl} from '../src/index'
 import {
-  cyre,
-  useBranch,
   useMetrics,
   findUnused,
   findNeverExecuted,
   hottest,
   slowest,
   errorProne
-} from '../src/compat/v4'
+} from '../src/entries/metrics'
 import {updateBreathingFromMetrics} from '../src/context/metrics-state'
 import {metricsStream} from '../src/context/metrics-stream'
 import type {ChannelMetricsRow} from '../src/context/metrics-stream'
@@ -21,20 +20,26 @@ const tick = async (times = 1) => {
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 describe('useMetrics', () => {
+  let control: CyreControl
+
   beforeAll(async () => {
-    await cyre.init()
+    const init = await Cyre.init()
+    control = init.control!
   })
 
-  beforeEach(async () => {
+  afterAll(() => {
+    control.shutdown()
+  })
+
+  beforeEach(() => {
     metricsStream.clear()
-    cyre.clear()
-    await cyre.init()
+    control.reset()
   })
 
   afterEach(() => {
     metricsStream.clear()
     vi.clearAllTimers()
-    cyre.clear()
+    control.reset()
   })
 
   it('returns a system metrics snapshot from get()', () => {
@@ -80,12 +85,12 @@ describe('useMetrics', () => {
 
   describe('push, not poll', () => {
     it('creates no channel and no timer of its own', () => {
-      const before = cyre.getMetrics() as any
+      const before = control.metrics() as any
       const vitals = useMetrics(cyre)
       const stop = vitals.watch(() => {})
       vitals.on('slow-task', () => {})
 
-      const after = cyre.getMetrics() as any
+      const after = control.metrics() as any
       expect(after.stores.channels).toBe(before.stores.channels)
       expect(after.stores.timeline).toBe(before.stores.timeline)
 
@@ -186,7 +191,8 @@ describe('useMetrics', () => {
 
     it('watches metrics from a branch-scoped channel', async () => {
       const branch = useBranch(cyre, {id: 'metrics-branch'})
-      branch.action({id: 'tracked-channel', payload: {value: 0}})
+      if (!branch) throw new Error('branch creation failed')
+      branch.channel({id: 'tracked-channel', payload: {value: 0}})
 
       const vitals = useMetrics(branch, {channelId: 'tracked-channel'})
       const handler = vi.fn()
@@ -248,12 +254,12 @@ describe('useMetrics', () => {
     })
 
     it('reports per-channel rate, duration and idle time', async () => {
-      cyre.action({id: 'rows/busy'})
+      cyre.channel({id: 'rows/busy'})
       cyre.on('rows/busy', async () => {
         await wait(15)
         return {ok: true}
       })
-      cyre.action({id: 'rows/dead'})
+      cyre.channel({id: 'rows/dead'})
       cyre.on('rows/dead', () => ({ok: true}))
 
       const vitals = useMetrics(cyre)
@@ -281,7 +287,7 @@ describe('useMetrics', () => {
 
   describe('events', () => {
     it('executionDuration is real, not always 0 (field-name regression)', async () => {
-      cyre.action({id: 'duration/check'})
+      cyre.channel({id: 'duration/check'})
       cyre.on('duration/check', async () => {
         await wait(20)
         return {ok: true}
@@ -289,12 +295,12 @@ describe('useMetrics', () => {
 
       await cyre.call('duration/check')
 
-      const metrics = cyre.getMetrics('duration/check') as any
+      const metrics = cyre.metrics('duration/check') as any
       expect(metrics.executionDuration).toBeGreaterThanOrEqual(15)
     })
 
     it('emits slow-task only above the threshold', async () => {
-      cyre.action({id: 'slow/one'})
+      cyre.channel({id: 'slow/one'})
       cyre.on('slow/one', async (ms: number) => {
         await wait(ms)
         return {ok: true}
@@ -320,7 +326,7 @@ describe('useMetrics', () => {
     })
 
     it('emits channel-error when a handler throws', async () => {
-      cyre.action({id: 'err/one'})
+      cyre.channel({id: 'err/one'})
       cyre.on('err/one', () => {
         throw new Error('boom')
       })
@@ -341,7 +347,7 @@ describe('useMetrics', () => {
 
     it('scopes channel events to channelId when set', async () => {
       for (const id of ['scope/a', 'scope/b']) {
-        cyre.action({id})
+        cyre.channel({id})
         cyre.on(id, () => {
           throw new Error('nope')
         })

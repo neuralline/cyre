@@ -737,6 +737,24 @@ export const dataDefinitions: Record<string, (value: any) => DataDefResult> = {
     }
     return {ok: true, data: value}
   },
+  link: (value: any): DataDefResult => {
+    if (value === undefined) return {ok: true, data: undefined}
+    const target = value && typeof value === 'object' ? value.to : value
+    const validTarget = (typeof target === 'string' && target.length > 0) || isFunction(target)
+    const validMap = !(value && typeof value === 'object') || value.map === undefined || isFunction(value.map)
+    if (!validTarget || !validMap) {
+      return {
+        ok: false,
+        error: `link must be a channel id, a function of the result, or {to, map?}, but received ${describeValue(value)}`,
+        suggestions: [
+          "link: 'scene/selected'",
+          "link: result => (result.valid ? 'data/process' : 'data/reject')",
+          "link: {to: 'file/saved', map: result => ({path: result.path})}"
+        ]
+      }
+    }
+    return {ok: true, data: value}
+  },
   load: (value: any): DataDefResult => {
     if (value === undefined) return {ok: true, data: undefined}
     if (!isFunction(value)) {

@@ -1,10 +1,21 @@
 // test/protections/cyre-buffer.test.ts
 import {describe, it, expect, beforeEach, afterEach, vi} from 'vitest'
-import {cyre} from '../src/compat/v4'
+import {
+  Cyre,
+  cyre,
+  required,
+  distinct,
+  schema,
+  when,
+  map,
+  type CyreControl
+} from '../src/index'
 
 describe('Cyre Buffer Protection', () => {
-  beforeEach(async () => {
-    // Fake timers must be active BEFORE cyre.init() ever starts the quartz
+  let control: CyreControl
+
+  beforeEach(() => {
+    // Fake timers must be active BEFORE Cyre.init() ever starts the quartz
     // engine. If init() runs under real timers (as it did previously via a
     // beforeAll that ran before the first useFakeTimers() call), the engine
     // schedules its tick loop against the real setTimeout/setImmediate.
@@ -14,17 +25,16 @@ describe('Cyre Buffer Protection', () => {
     // suite - completely independent of vi.advanceTimersByTime() - and can
     // fire buffered/scheduled callbacks at effectively random moments.
     vi.useFakeTimers()
-    cyre.clear()
-    await cyre.init()
+    control = Cyre.init().control!
   })
 
-  afterEach(() => {
-    // Clear (which stops the quartz engine) MUST happen while the same
+  afterEach(async () => {
+    // Shutdown (which stops the quartz engine) MUST happen while the same
     // fake timers that scheduled its pending tick are still active, so the
     // cancellation actually works. Switching back to real timers first, as
     // this used to do, leaves the engine's tick handle uncancellable and
     // lets it keep running into the next test.
-    cyre.clear()
+    await control.shutdown()
     vi.useRealTimers()
   })
 
@@ -44,7 +54,7 @@ describe('Cyre Buffer Protection', () => {
     it('should buffer calls with overwrite strategy', async () => {
       const handler = vi.fn((data: any) => `processed-${data}`)
 
-      cyre.action({
+      cyre.channel({
         id: 'buffered-overwrite',
         buffer: {window: 1000, strategy: 'overwrite'}
       })
@@ -75,7 +85,7 @@ describe('Cyre Buffer Protection', () => {
     it('should buffer calls with append strategy', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'buffered-append',
         buffer: {window: 500, strategy: 'append'}
       })
@@ -100,7 +110,7 @@ describe('Cyre Buffer Protection', () => {
     it('should handle simple number buffer configuration', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'simple-buffer',
         buffer: 750 // Simple number should create {window: 750, strategy: 'overwrite'}
       })
@@ -122,7 +132,7 @@ describe('Cyre Buffer Protection', () => {
     it('should execute buffered calls after window expires', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'timed-buffer',
         buffer: {window: 800}
       })
@@ -153,7 +163,7 @@ describe('Cyre Buffer Protection', () => {
     it('should handle multiple buffer windows', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'multi-buffer',
         buffer: {window: 300}
       })
@@ -184,19 +194,19 @@ describe('Cyre Buffer Protection', () => {
   describe('Buffer Strategies', () => {
     it('should validate buffer strategy options', () => {
       // Valid strategies should work
-      const result1 = cyre.action({
+      const result1 = cyre.channel({
         id: 'strategy-overwrite',
         buffer: {window: 500, strategy: 'overwrite'}
       })
       expect(result1.ok).toBe(true)
 
-      const result2 = cyre.action({
+      const result2 = cyre.channel({
         id: 'strategy-append',
         buffer: {window: 500, strategy: 'append'}
       })
       expect(result2.ok).toBe(true)
 
-      const result3 = cyre.action({
+      const result3 = cyre.channel({
         id: 'strategy-ignore',
         buffer: {window: 500, strategy: 'ignore'}
       })
@@ -206,7 +216,7 @@ describe('Cyre Buffer Protection', () => {
     it('should handle buffer with maxSize option', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'sized-buffer',
         buffer: {window: 1000, strategy: 'append', maxSize: 3}
       })
@@ -232,7 +242,7 @@ describe('Cyre Buffer Protection', () => {
   describe('Buffer Edge Cases', () => {
     it('should reject invalid buffer configurations', () => {
       // Negative window
-      const result1 = cyre.action({
+      const result1 = cyre.channel({
         id: 'negative-buffer',
         buffer: {window: -100}
       })
@@ -240,7 +250,7 @@ describe('Cyre Buffer Protection', () => {
       expect(result1.message).toContain('positive number')
 
       // Invalid buffer type
-      const result2 = cyre.action({
+      const result2 = cyre.channel({
         id: 'invalid-buffer',
         buffer: 'invalid' as any
       })
@@ -251,7 +261,7 @@ describe('Cyre Buffer Protection', () => {
     it('should handle zero buffer window', async () => {
       const handler = vi.fn()
 
-      const result = cyre.action({
+      const result = cyre.channel({
         id: 'zero-buffer',
         buffer: {window: 0}
       })
@@ -273,7 +283,7 @@ describe('Cyre Buffer Protection', () => {
     it('should handle channel removal during buffering', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'removable-buffer',
         buffer: {window: 500}
       })
@@ -301,10 +311,10 @@ describe('Cyre Buffer Protection', () => {
     it('should work with required validation', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'buffer-required',
         buffer: {window: 300},
-        required: true
+        pipe: [required()]
       })
       cyre.on('buffer-required', handler)
 
@@ -324,10 +334,10 @@ describe('Cyre Buffer Protection', () => {
     it('should work with detectChanges', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'buffer-changes',
         buffer: {window: 300},
-        detectChanges: true,
+        pipe: [distinct()],
         payload: {initial: 'value'}
       })
       cyre.on('buffer-changes', handler)
@@ -344,13 +354,13 @@ describe('Cyre Buffer Protection', () => {
     })
 
     it('should not combine with throttle or debounce', () => {
-      const result1 = cyre.action({
+      const result1 = cyre.channel({
         id: 'buffer-throttle-conflict',
         buffer: {window: 500},
         throttle: 1000
       })
 
-      const result2 = cyre.action({
+      const result2 = cyre.channel({
         id: 'buffer-debounce-conflict',
         buffer: {window: 500},
         debounce: 300
@@ -367,7 +377,7 @@ describe('Cyre Buffer Protection', () => {
     it('should handle high-frequency buffered calls', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'high-freq-buffer',
         buffer: {window: 200, strategy: 'append'}
       })
@@ -394,7 +404,7 @@ describe('Cyre Buffer Protection', () => {
     it('should handle buffer cleanup on system clear', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'cleanup-buffer',
         buffer: {window: 500}
       })
@@ -403,18 +413,13 @@ describe('Cyre Buffer Protection', () => {
       // Make buffered call
       const pending = cyre.call('cleanup-buffer', 'test')
 
-      // Clear system should clean up pending buffers - clear() resolves
+      // Reset system should clean up pending buffers - reset() resolves
       // any in-flight pending promise with a cancellation result rather
       // than leaving it hanging (see context/pending-state.ts)
-      cyre.clear()
+      control.reset()
       const result = await pending
       expect(result.ok).toBe(false)
       expect(result.message).toContain('reset')
-
-      // Re-init so afterEach's cyre.clear() doesn't operate on a torn-down
-      // system - beforeEach already did this once, but this test tore it
-      // down mid-run
-      await cyre.init()
 
       // Advance time - handler shouldn't be called
       await vi.advanceTimersByTimeAsync(600)
@@ -424,7 +429,7 @@ describe('Cyre Buffer Protection', () => {
 
   describe('Buffer State Management', () => {
     it('should provide correct buffer metadata', async () => {
-      cyre.action({
+      cyre.channel({
         id: 'metadata-buffer',
         buffer: {window: 600, strategy: 'append', maxSize: 5}
       })
@@ -448,7 +453,7 @@ describe('Cyre Buffer Protection', () => {
         throw new Error('Buffer execution failed')
       })
 
-      cyre.action({
+      cyre.channel({
         id: 'error-buffer',
         buffer: {window: 300}
       })
@@ -470,7 +475,7 @@ describe('Cyre Buffer Protection', () => {
       const handler1 = vi.fn((data: any) => `result1-${data}`)
       const handler2 = vi.fn((data: any) => `result2-${data}`)
 
-      cyre.action({
+      cyre.channel({
         id: 'multi-handler-buffer',
         buffer: {window: 250},
         dispatch: 'parallel'
@@ -495,14 +500,14 @@ describe('Cyre Buffer Protection', () => {
 
   describe('Buffer Configuration Validation', () => {
     it('should provide helpful error messages for invalid configs', () => {
-      const result1 = cyre.action({
+      const result1 = cyre.channel({
         id: 'bad-window',
         buffer: {window: 'invalid' as any}
       })
       expect(result1.ok).toBe(false)
       expect(result1.message).toContain('positive number')
 
-      const result2 = cyre.action({
+      const result2 = cyre.channel({
         id: 'missing-window',
         buffer: {} as any
       })
@@ -513,15 +518,14 @@ describe('Cyre Buffer Protection', () => {
     it('should handle complex buffer configurations', async () => {
       const handler = vi.fn()
 
-      const result = cyre.action({
+      const result = cyre.channel({
         id: 'complex-buffer',
         buffer: {
           window: 1000,
           strategy: 'append',
           maxSize: 10
         },
-        required: true,
-        detectChanges: true
+        pipe: [required(), distinct()]
       })
 
       if (result.ok) {
@@ -546,10 +550,10 @@ describe('Cyre Buffer Protection', () => {
 
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'schema-buffer',
         buffer: {window: 400},
-        schema: mockSchema
+        pipe: [schema(mockSchema)]
       })
       cyre.on('schema-buffer', handler)
 
@@ -569,10 +573,10 @@ describe('Cyre Buffer Protection', () => {
     it('should work with conditional execution', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'condition-buffer',
         buffer: {window: 300},
-        condition: (payload: any) => payload.execute === true
+        pipe: [when((payload: any) => payload.execute === true)]
       })
       cyre.on('condition-buffer', handler)
 
@@ -590,14 +594,16 @@ describe('Cyre Buffer Protection', () => {
     it('should work with payload transformations', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'transform-buffer',
         buffer: {window: 350},
-        transform: (payload: any) => ({
-          ...payload,
-          processed: true,
-          timestamp: Date.now()
-        })
+        pipe: [
+          map((payload: any) => ({
+            ...payload,
+            processed: true,
+            timestamp: Date.now()
+          }))
+        ]
       })
       cyre.on('transform-buffer', handler)
 

@@ -1,6 +1,24 @@
 // test/cyre-core-fixes.test.ts
-import {describe, it, expect, beforeEach, afterEach, vi} from 'vitest'
-import {cyre} from '../src/compat/v4'
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+  afterEach,
+  vi
+} from 'vitest'
+import {
+  Cyre,
+  cyre,
+  distinct,
+  link,
+  required,
+  select,
+  when
+} from '../src/index'
+import type {CyreControl} from '../src/index'
 import {TimeKeeper} from '../src/components/cyre-timekeeper'
 import {systemMonitor} from '../src/context/system-monitor'
 import {timeline, io} from '../src/context/state'
@@ -31,18 +49,25 @@ import {timeline, io} from '../src/context/state'
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 describe('Cyre core fixes (v4.7.2)', () => {
-  beforeEach(async () => {
+  let control: CyreControl
+
+  beforeAll(() => {
+    const init = Cyre.init()
+    control = init.control!
+  })
+
+  beforeEach(() => {
     vi.useRealTimers()
-    // reset(), not clear(): clear() stops the breathing timer but keeps
-    // _init set, so the following init() returns early without re-arming
-    // it - the quartz test below needs a real, freshly-initialized system
-    cyre.reset()
-    await cyre.init()
+    control.reset()
   })
 
   afterEach(() => {
     vi.restoreAllMocks()
-    cyre.clear()
+    control.reset()
+  })
+
+  afterAll(async () => {
+    await control.shutdown()
   })
 
   describe('handlers are never dropped by registration order (2.1)', () => {
@@ -52,7 +77,7 @@ describe('Cyre core fixes (v4.7.2)', () => {
 
       cyre.on('order-before', first)
       cyre.on('order-before', second)
-      cyre.action({id: 'order-before'})
+      cyre.channel({id: 'order-before'})
 
       const result = await cyre.call('order-before', 'x')
 
@@ -65,10 +90,10 @@ describe('Cyre core fixes (v4.7.2)', () => {
       const first = vi.fn()
       const second = vi.fn()
 
-      cyre.action({id: 'order-reregister'})
+      cyre.channel({id: 'order-reregister'})
       cyre.on('order-reregister', first)
       cyre.on('order-reregister', second)
-      cyre.action({id: 'order-reregister', payload: 1})
+      cyre.channel({id: 'order-reregister', payload: 1})
 
       await cyre.call('order-reregister')
 
@@ -79,7 +104,7 @@ describe('Cyre core fixes (v4.7.2)', () => {
     it('keeps the declared dispatch strategy after re-registration', async () => {
       const order: string[] = []
 
-      cyre.action({id: 'order-waterfall', dispatch: 'waterfall'})
+      cyre.channel({id: 'order-waterfall', dispatch: 'waterfall'})
       cyre.on('order-waterfall', (n: number) => {
         order.push('a')
         return n + 1
@@ -88,7 +113,7 @@ describe('Cyre core fixes (v4.7.2)', () => {
         order.push('b')
         return n * 10
       })
-      cyre.action({id: 'order-waterfall', dispatch: 'waterfall'})
+      cyre.channel({id: 'order-waterfall', dispatch: 'waterfall'})
 
       const result = await cyre.call('order-waterfall', 1)
 
@@ -103,7 +128,7 @@ describe('Cyre core fixes (v4.7.2)', () => {
       const setSpy = vi.spyOn(globalThis, 'setTimeout')
       const clearSpy = vi.spyOn(globalThis, 'clearTimeout')
 
-      cyre.action({id: 'timeout-cleanup', dispatchTimeout: TIMEOUT})
+      cyre.channel({id: 'timeout-cleanup', timeout: TIMEOUT})
       cyre.on('timeout-cleanup', () => 1)
       cyre.on('timeout-cleanup', () => 2)
 
@@ -124,7 +149,7 @@ describe('Cyre core fixes (v4.7.2)', () => {
     })
 
     it('still times out a hung multi-handler dispatch', async () => {
-      cyre.action({id: 'timeout-hang', dispatchTimeout: 150})
+      cyre.channel({id: 'timeout-hang', timeout: 150})
       cyre.on('timeout-hang', () => 'fast')
       cyre.on('timeout-hang', () => sleep(400).then(() => 'slow'))
 
@@ -180,21 +205,31 @@ describe('Cyre core fixes (v4.7.2)', () => {
 })
 
 describe('Cyre core fixes (v4.8.3)', () => {
-  beforeEach(async () => {
+  let control: CyreControl
+
+  beforeAll(() => {
+    const init = Cyre.init()
+    control = init.control!
+  })
+
+  beforeEach(() => {
     vi.useRealTimers()
-    cyre.reset()
-    await cyre.init()
+    control.reset()
   })
 
   afterEach(() => {
     vi.restoreAllMocks()
-    cyre.clear()
+    control.reset()
+  })
+
+  afterAll(async () => {
+    await control.shutdown()
   })
 
   describe('timers and in-flight windows (N1, N2, N10, 2.10)', () => {
     it('runs a debounced call that lands while the previous window is still dispatching', async () => {
       const seen: number[] = []
-      cyre.action({id: 'deb-inflight', debounce: 40})
+      cyre.channel({id: 'deb-inflight', debounce: 40})
       cyre.on('deb-inflight', async (n: number) => {
         seen.push(n)
         await sleep(120)
@@ -214,7 +249,7 @@ describe('Cyre core fixes (v4.8.3)', () => {
 
     it('gives a buffered call that lands mid-dispatch the next window, without redelivering', async () => {
       const batches: unknown[] = []
-      cyre.action({id: 'buf-inflight', buffer: {window: 40, strategy: 'append'}})
+      cyre.channel({id: 'buf-inflight', buffer: {window: 40, strategy: 'append'}})
       cyre.on('buf-inflight', async (batch: unknown) => {
         batches.push(batch)
         await sleep(100)
@@ -235,7 +270,7 @@ describe('Cyre core fixes (v4.8.3)', () => {
 
     it('stops an interval whose handler forgets its own channel', async () => {
       let runs = 0
-      cyre.action({id: 'self-forget', interval: 20, repeat: true})
+      cyre.channel({id: 'self-forget', interval: 20, repeat: true})
       cyre.on('self-forget', () => {
         runs++
         if (runs === 2) cyre.forget('self-forget')
@@ -285,21 +320,22 @@ describe('Cyre core fixes (v4.8.3)', () => {
     })
 
     it('leaves the breathing timer running on a global pause()', () => {
-      cyre.action({id: 'pausable', interval: 1000, repeat: true})
+      cyre.channel({id: 'pausable', interval: 1000, repeat: true})
       cyre.on('pausable', () => undefined)
       cyre.call('pausable')
 
-      cyre.pause()
+      control.pause()
 
       expect(timeline.get('system-breathing')?.status).toBe('active')
-      cyre.resume()
+      control.resume()
     })
 
-    it('re-arms breathing when init() follows clear()', async () => {
-      cyre.clear()
+    it('re-arms breathing when init() follows shutdown()', async () => {
+      await control.shutdown()
       expect(timeline.get('system-breathing')).toBeUndefined()
 
-      await cyre.init()
+      const init = Cyre.init()
+      control = init.control!
 
       expect(timeline.get('system-breathing')?.status).toBe('active')
     })
@@ -307,7 +343,7 @@ describe('Cyre core fixes (v4.8.3)', () => {
 
   describe('multi-handler dispatch (N3, 2.3, 2.8, 2.9, 1.6)', () => {
     it('reports ok: false when every handler fails, and counts the failures', async () => {
-      cyre.action({id: 'all-fail'})
+      cyre.channel({id: 'all-fail'})
       cyre.on('all-fail', async () => {
         throw new Error('a')
       })
@@ -323,7 +359,7 @@ describe('Cyre core fixes (v4.8.3)', () => {
     })
 
     it('still reports ok: true when at least one handler succeeds', async () => {
-      cyre.action({id: 'some-fail'})
+      cyre.channel({id: 'some-fail'})
       cyre.on('some-fail', async () => {
         throw new Error('a')
       })
@@ -336,7 +372,7 @@ describe('Cyre core fixes (v4.8.3)', () => {
     })
 
     it('race resolves with the first handler to SUCCEED', async () => {
-      cyre.action({id: 'race-any', dispatch: 'race'})
+      cyre.channel({id: 'race-any', dispatch: 'race'})
       cyre.on('race-any', async () => {
         throw new Error('fast fail')
       })
@@ -352,7 +388,7 @@ describe('Cyre core fixes (v4.8.3)', () => {
     })
 
     it('race fails only when every handler fails', async () => {
-      cyre.action({id: 'race-none', dispatch: 'race'})
+      cyre.channel({id: 'race-none', dispatch: 'race'})
       cyre.on('race-none', async () => {
         throw new Error('one')
       })
@@ -369,7 +405,7 @@ describe('Cyre core fixes (v4.8.3)', () => {
 
     it('a synchronous throw in one parallel handler does not skip the others', async () => {
       const second = vi.fn(() => 'ran')
-      cyre.action({id: 'sync-throw'})
+      cyre.channel({id: 'sync-throw'})
       cyre.on('sync-throw', () => {
         throw new Error('sync')
       })
@@ -381,8 +417,8 @@ describe('Cyre core fixes (v4.8.3)', () => {
       expect(result.ok).toBe(true)
     })
 
-    it('honours dispatchTimeout on a single-handler channel', async () => {
-      cyre.action({id: 'single-hung', dispatchTimeout: 150})
+    it('honours timeout on a single-handler channel', async () => {
+      cyre.channel({id: 'single-hung', timeout: 150})
       cyre.on('single-hung', () => new Promise(() => undefined))
 
       const result = await Promise.race([
@@ -396,7 +432,7 @@ describe('Cyre core fixes (v4.8.3)', () => {
     })
 
     it('keeps a bounded list of recent errors per channel', async () => {
-      cyre.action({id: 'error-ring'})
+      cyre.channel({id: 'error-ring'})
       cyre.on('error-ring', () => {
         throw new Error('x')
       })
@@ -412,9 +448,9 @@ describe('Cyre core fixes (v4.8.3)', () => {
     it('a no-payload call delivers the same thing with or without a protection', async () => {
       const fast = vi.fn()
       const guarded = vi.fn()
-      cyre.action({id: 'np-fast'})
+      cyre.channel({id: 'np-fast'})
       cyre.on('np-fast', fast)
-      cyre.action({id: 'np-guarded', throttle: 1})
+      cyre.channel({id: 'np-guarded', throttle: 1})
       cyre.on('np-guarded', guarded)
 
       await cyre.call('np-fast', 'x')
@@ -429,7 +465,7 @@ describe('Cyre core fixes (v4.8.3)', () => {
 
     it('delivers an explicit null as null', async () => {
       const handler = vi.fn()
-      cyre.action({id: 'null-payload', throttle: 1})
+      cyre.channel({id: 'null-payload', throttle: 1})
       cyre.on('null-payload', handler)
 
       await cyre.call('null-payload', 'x')
@@ -441,7 +477,7 @@ describe('Cyre core fixes (v4.8.3)', () => {
 
     it('repeat: 0 registers but never executes', async () => {
       const handler = vi.fn()
-      cyre.action({id: 'repeat-zero', interval: 20, repeat: 0})
+      cyre.channel({id: 'repeat-zero', interval: 20, repeat: 0})
       cyre.on('repeat-zero', handler)
 
       const result = await cyre.call('repeat-zero')
@@ -453,16 +489,16 @@ describe('Cyre core fixes (v4.8.3)', () => {
 
     it('rejects buffer combined with throttle or debounce', () => {
       expect(
-        cyre.action({id: 'buf-thr', buffer: {window: 100}, throttle: 100}).ok
+        cyre.channel({id: 'buf-thr', buffer: {window: 100}, throttle: 100}).ok
       ).toBe(false)
       expect(
-        cyre.action({id: 'buf-deb', buffer: {window: 100}, debounce: 100}).ok
+        cyre.channel({id: 'buf-deb', buffer: {window: 100}, debounce: 100}).ok
       ).toBe(false)
     })
 
     it('a selector that returns undefined delivers undefined, not the original payload', async () => {
       const handler = vi.fn()
-      cyre.action({id: 'sel-undef', selector: (p: any) => p.missing})
+      cyre.channel({id: 'sel-undef', pipe: [select((p: any) => p.missing)]})
       cyre.on('sel-undef', handler)
 
       await cyre.call('sel-undef', {a: 1})
@@ -470,9 +506,9 @@ describe('Cyre core fixes (v4.8.3)', () => {
       expect(handler).toHaveBeenCalledWith(undefined)
     })
 
-    it('detectChanges compares nested payloads by value', async () => {
+    it('distinct compares nested payloads by value', async () => {
       const handler = vi.fn()
-      cyre.action({id: 'deep-changes', detectChanges: true})
+      cyre.channel({id: 'deep-changes', pipe: [distinct()]})
       cyre.on('deep-changes', handler)
 
       await cyre.call('deep-changes', {user: {id: 1, tags: ['a']}})
@@ -483,11 +519,15 @@ describe('Cyre core fixes (v4.8.3)', () => {
       expect(same.status).toBe('skipped')
     })
 
-    it('detectChanges accepts a comparator', async () => {
+    it('distinct accepts a comparator', async () => {
       const handler = vi.fn()
-      cyre.action({
+      cyre.channel({
         id: 'custom-changes',
-        detectChanges: (previous: any, next: any) => previous?.id !== next.id
+        pipe: [
+          distinct({
+            equals: (previous: any, next: any) => previous?.id === next.id
+          })
+        ]
       })
       cyre.on('custom-changes', handler)
 
@@ -499,7 +539,7 @@ describe('Cyre core fixes (v4.8.3)', () => {
     })
 
     it('required accepts a Date', async () => {
-      cyre.action({id: 'req-date', required: true})
+      cyre.channel({id: 'req-date', pipe: [required()]})
       cyre.on('req-date', (p: unknown) => p)
 
       expect((await cyre.call('req-date', new Date())).ok).toBe(true)
@@ -509,10 +549,10 @@ describe('Cyre core fixes (v4.8.3)', () => {
 
   describe('forget() and re-registration reach deferred timers (2.6, 2.7)', () => {
     it('forget() removes the channel debounce and buffer timers', () => {
-      cyre.action({id: 'gone-deb', debounce: 100})
+      cyre.channel({id: 'gone-deb', debounce: 100})
       cyre.on('gone-deb', () => 1)
       cyre.call('gone-deb', 1)
-      cyre.action({id: 'gone-buf', buffer: {window: 100}})
+      cyre.channel({id: 'gone-buf', buffer: {window: 100}})
       cyre.on('gone-buf', () => 1)
       cyre.call('gone-buf', 1)
 
@@ -525,12 +565,12 @@ describe('Cyre core fixes (v4.8.3)', () => {
 
     it('does not deliver an old buffered payload to a re-registered channel', async () => {
       const handler = vi.fn()
-      cyre.action({id: 'rebuf', buffer: {window: 40}})
+      cyre.channel({id: 'rebuf', buffer: {window: 40}})
       cyre.on('rebuf', () => 1)
       const pending = cyre.call('rebuf', 'old')
       cyre.forget('rebuf')
 
-      cyre.action({id: 'rebuf'})
+      cyre.channel({id: 'rebuf'})
       cyre.on('rebuf', handler)
       await sleep(100)
 
@@ -540,12 +580,12 @@ describe('Cyre core fixes (v4.8.3)', () => {
 
     it('an interval stops when its channel is re-registered without scheduling', async () => {
       const handler = vi.fn()
-      cyre.action({id: 'resched', interval: 20, repeat: true})
+      cyre.channel({id: 'resched', interval: 20, repeat: true})
       cyre.on('resched', handler)
       const scheduled = await cyre.call('resched', 'v1')
       await sleep(50)
 
-      cyre.action({id: 'resched'})
+      cyre.channel({id: 'resched'})
       const runsAtReRegister = handler.mock.calls.length
       await sleep(100)
 
@@ -557,13 +597,13 @@ describe('Cyre core fixes (v4.8.3)', () => {
 
   describe('response status and IntraLink', () => {
     it('labels what happened to a call', async () => {
-      cyre.action({id: 'st-ok'})
+      cyre.channel({id: 'st-ok'})
       cyre.on('st-ok', () => 1)
-      cyre.action({id: 'st-cond', condition: () => false})
+      cyre.channel({id: 'st-cond', pipe: [when(() => false)]})
       cyre.on('st-cond', () => 1)
-      cyre.action({id: 'st-thr', throttle: 1000})
+      cyre.channel({id: 'st-thr', throttle: 1000})
       cyre.on('st-thr', () => 1)
-      cyre.action({id: 'st-throw'})
+      cyre.channel({id: 'st-throw'})
       cyre.on('st-throw', () => {
         throw new Error('x')
       })
@@ -578,15 +618,15 @@ describe('Cyre core fixes (v4.8.3)', () => {
 
     it('stops an IntraLink cycle at the hop limit', async () => {
       let hops = 0
-      cyre.action({id: 'ping'})
-      cyre.action({id: 'pong'})
+      cyre.channel({id: 'ping'})
+      cyre.channel({id: 'pong'})
       cyre.on('ping', () => {
         hops++
-        return {id: 'pong'}
+        return link('pong')
       })
       cyre.on('pong', () => {
         hops++
-        return {id: 'ping'}
+        return link('ping')
       })
 
       const result = await Promise.race([
@@ -600,9 +640,9 @@ describe('Cyre core fixes (v4.8.3)', () => {
 
     it('intraLink: false returns {id} data without chaining', async () => {
       const target = vi.fn()
-      cyre.action({id: 'user-1'})
+      cyre.channel({id: 'user-1'})
       cyre.on('user-1', target)
-      cyre.action({id: 'get-user', intraLink: false})
+      cyre.channel({id: 'get-user', intraLink: false})
       cyre.on('get-user', () => ({id: 'user-1'}))
 
       const result = await cyre.call('get-user')

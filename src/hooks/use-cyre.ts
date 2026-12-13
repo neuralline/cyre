@@ -1,8 +1,34 @@
 // src/hooks/use-cyre.ts
-// Updated useCyre hook with perfect branch integration, fixed implementation, and generic payload/response typing
+// useCyre: one channel bound to a node (root cyre, a branch, or a v4 compat instance)
 
-import type {IO, ActionPayload, CyreResponse, EventHandler} from '../types/core'
+import type {
+  IO,
+  ActionPayload,
+  CallOptions,
+  CyreResponse,
+  EventHandler
+} from '../types/core'
 import {core as cyre} from '../app'
+import {callWithOptions} from '../components/cyre-node'
+import {io, subscribers} from '../context/state'
+import {sensor} from '../components/sensor'
+
+/*
+
+      C.Y.R.E - U.S.E - C.Y.R.E
+
+      useCyre(instance, config) gives one channel on one node:
+      call/on/value/config/forget.
+
+      v5 rules the hook follows:
+      - the channel registers when the hook is created, so a node that
+        locks later (branch.lock(), lockAfterLoad) keeps a working hook;
+        if that registration fails, the first call()/on() retries it
+      - forget() goes through the node, so locks and ownership apply
+      - created/subscribed are read from the io and subscriber stores;
+        the hook keeps no state of its own
+
+*/
 
 /**
  * Any node useCyre can attach to: the v5 root `cyre`, a branch, or a v4
@@ -12,18 +38,15 @@ export interface HookInstance {
   path: () => string
   channel?: (config: any) => {ok: boolean; message: string}
   action?: (config: any) => {ok: boolean; message: string}
+  forget?: (id: string) => boolean
 }
-import {io} from '../context/state'
-import {sensor} from '../components/sensor'
 
 /**
  * Configuration for useCyre hook
  *
- * This is exactly the IO channel config useCyre forwards to
- * instance.action() - the same object you'd pass to cyre.action() directly
- * (id, throttle, debounce, schema, etc.), including `payload` for an
- * initial value. Named separately from IO so callers have a
- * hook-specific type to import without pulling in IO's full surface.
+ * The channel config the hook registers on its node (id, throttle,
+ * debounce, pipe, payload default, ...). On a v5 node it goes through
+ * node.channel(), on a v4 compat instance through action().
  */
 export type UseCyreConfig = IO
 
@@ -33,15 +56,18 @@ export type UseCyreConfig = IO
  * TPayload - what `.call()` sends and what `.on()`'s handler receives.
  * TResponse - what `.call()` resolves with (as `CyreResponse<TResponse>.payload`)
  * and what `.on()`'s handler must return. Both default to `ActionPayload`
- * (i.e. `any`) so existing untyped call sites keep compiling unchanged -
- * pass explicit type arguments to `useCyre<TPayload, TResponse>(...)` to
- * opt into full type safety for a given channel.
+ * (i.e. `any`) so untyped call sites keep compiling unchanged.
  */
 export interface CyreHook<TPayload = ActionPayload, TResponse = TPayload> {
   /** Branch path (empty string for root) */
   path: string
-  /** Call the channel */
-  call: (payload?: TPayload) => Promise<CyreResponse<TResponse>>
+  /** Full channel id (`<path>/<local id>`, or the local id on root) */
+  id: string
+  /** Call the channel; options: {signal, timeout} as on node.call() */
+  call: (
+    payload?: TPayload,
+    options?: CallOptions
+  ) => Promise<CyreResponse<TResponse>>
   /** Set up handler for the channel */
   on: (
     handler: (payload: TPayload) => TResponse | Promise<TResponse>
@@ -51,11 +77,13 @@ export interface CyreHook<TPayload = ActionPayload, TResponse = TPayload> {
     unsubscribe?: () => boolean
   }
 
-  /** Get current channel configuration */
+  /** The channel's registered config (io store) */
+  config: () => IO | undefined
+  /** @deprecated use config(); kept for v4 call sites */
   get: () => IO | undefined
   /** The channel's current value (latest request payload) - see cyre.value() */
   value: () => TPayload | undefined
-  /** Remove the channel */
+  /** Remove the channel (refused while the node is locked) */
   forget: () => boolean
 
   /** Get channel statistics */
@@ -70,38 +98,21 @@ export interface CyreHook<TPayload = ActionPayload, TResponse = TPayload> {
   }
 }
 
+const failed = <T>(message: string, error: string): CyreResponse<T> =>
+  ({ok: false, payload: null, message, error, status: 'failed'}) as CyreResponse<T>
+
 /**
- * Perfect useCyre hook that works seamlessly with both main cyre and branches
- *
- * @param instance - Required branch or cyre instance
- * @param config - Optional channel configuration
- * @returns CyreHook interface for channel operations
+ * Bind one channel to a node.
  *
  * @example
- * // Untyped (default) - behaves exactly as before
- * const channel = useCyre(cyre, {id: 'user-profile'})
- *
- * @example
- * // Typed - TPayload is what .call() accepts and .on() receives,
- * // TResponse is what .call() resolves with and .on() must return
- * const userChannel = useCyre<{userId: string}, {name: string; email: string}>(
- *   cyre,
- *   {id: 'user-profile'}
- * )
- *
- * userChannel.on(payload => {
- *   // payload: {userId: string}
- *   return {name: 'Jane', email: 'jane@x.com'} // must satisfy TResponse
- * })
- *
- * const res = await userChannel.call({userId: '123'})
- * // res.payload: {name: string; email: string}
+ * const profile = useCyre<{userId: string}, {name: string}>(cyre, {id: 'user-profile'})
+ * profile.on(({userId}) => ({name: 'Jane'}))
+ * const res = await profile.call({userId: '123'}, {timeout: 2000})
  */
 export const useCyre = <TPayload = ActionPayload, TResponse = TPayload>(
   instance: HookInstance,
   config?: UseCyreConfig
 ): CyreHook<TPayload, TResponse> => {
-  // VALIDATION: Required instance check
   if (!instance) {
     sensor.error(
       'useCyre requires a valid instance parameter',
@@ -112,10 +123,10 @@ export const useCyre = <TPayload = ActionPayload, TResponse = TPayload>(
     throw new Error('useCyre requires a valid instance parameter')
   }
 
-  // VALIDATION: Instance must have required methods
   if (
     typeof instance.path !== 'function' ||
-    (typeof instance.channel !== 'function' && typeof instance.action !== 'function')
+    (typeof instance.channel !== 'function' &&
+      typeof instance.action !== 'function')
   ) {
     sensor.error(
       'Invalid instance - missing required methods (path, channel)',
@@ -126,71 +137,45 @@ export const useCyre = <TPayload = ActionPayload, TResponse = TPayload>(
     throw new Error('Invalid instance - missing required methods')
   }
 
-  // Define path, localId, and channelId early for consistent use
   const path = instance.path() || ''
   const localId = config?.id || `hook-${crypto.randomUUID().slice(0, 8)}`
   const channelId = path ? `${path}/${localId}` : localId
-
   const isBranch = path !== ''
   const isV5 = typeof instance.channel === 'function'
 
-  // Create channel configuration using core cyre pattern
-  // CRITICAL FIX: Pass localId as the action.id, not the full channelId
-  // The instance.action() method will handle the path prefixing internally
+  // v5 node adds path/localId itself and rejects a manual path. The
+  // payload default is passed through as given (0, false and '' are real
+  // defaults - control.clear() resets to them).
   const channelConfig: IO = isV5
-    ? // v5 node: it adds path/localId itself and rejects a manual path
-      {...config, id: localId, payload: config?.payload || undefined}
-    : {
-        ...config,
-        id: localId, // instance.action() handles path prefixing
-        localId, // Store original local ID
-        payload: config?.payload || undefined,
-        path
-      }
+    ? {...config, id: localId}
+    : {...config, id: localId, localId, path}
 
-  // Track creation and subscription state
-  let isCreated = false
-  let isSubscribed = false
-  // How many handlers THIS hook currently has attached, so a partial
-  // unsubscribe() (see on() below) can tell whether isSubscribed should
-  // flip back to false or stay true because another handler remains.
-  let handlerCount = 0
+  const isCreated = (): boolean => io.get(channelId) !== undefined
 
-  // Create the channel using appropriate method (follows handler-first pattern)
   const createChannel = (): boolean => {
-    if (isCreated) return true
-
+    if (isCreated()) return true
     try {
-      let result: {ok: boolean; message: string}
-
-      result = isV5
+      const result = isV5
         ? instance.channel!(channelConfig)
         : instance.action!(channelConfig)
 
       if (result.ok) {
-        isCreated = true
         sensor.debug(
           `useCyre channel created: ${channelId}`,
           'use-cyre',
           localId,
           'success',
-          {
-            localId,
-            channelId,
-            path,
-            isBranch
-          }
+          {localId, channelId, path, isBranch}
         )
         return true
-      } else {
-        sensor.error(
-          `useCyre channel creation failed: ${result.message}`,
-          'use-cyre',
-          localId,
-          'error'
-        )
-        return false
       }
+      sensor.error(
+        `useCyre channel creation failed: ${result.message}`,
+        'use-cyre',
+        localId,
+        'error'
+      )
+      return false
     } catch (error) {
       sensor.error(
         `useCyre channel creation error: ${error}`,
@@ -202,130 +187,89 @@ export const useCyre = <TPayload = ActionPayload, TResponse = TPayload>(
     }
   }
 
-  // Build and return the hook interface
-  const hook: CyreHook<TPayload, TResponse> = {
+  // Register now, while the node is still open (see header)
+  createChannel()
+
+  const getConfig = (): IO | undefined => {
+    try {
+      // channel CONFIG lives in the io store; cyre.get() returns the
+      // request/response record instead
+      return io.get(channelId)
+    } catch (error) {
+      sensor.error(`useCyre get failed: ${error}`, 'use-cyre', localId, 'error')
+      return undefined
+    }
+  }
+
+  return {
     path,
+    id: channelId,
 
-    call: async (payload?: TPayload) => {
-      if (!isCreated && !createChannel()) {
-        return {
-          ok: false,
-          payload: null,
-          message: 'Channel not created',
-          error: 'Failed to create channel'
-        } as CyreResponse<TResponse>
+    call: async (payload?: TPayload, options?: CallOptions) => {
+      if (!createChannel()) {
+        return failed<TResponse>('Channel not created', 'Failed to create channel')
       }
-
       try {
-        // Use direct cyre.call() with channelId for maximum performance
-        return (await cyre.call(channelId, payload)) as CyreResponse<TResponse>
+        return (await callWithOptions(
+          channelId,
+          payload,
+          options
+        )) as CyreResponse<TResponse>
       } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : String(error)
+        const errorMessage = error instanceof Error ? error.message : String(error)
         sensor.error(
           `useCyre call failed: ${errorMessage}`,
           'use-cyre',
           localId,
           'error'
         )
-        return {
-          ok: false,
-          payload: null,
-          message: `Call failed: ${errorMessage}`,
-          error: errorMessage
-        } as CyreResponse<TResponse>
+        return failed<TResponse>(`Call failed: ${errorMessage}`, errorMessage)
       }
     },
 
     on: (handler: (payload: TPayload) => TResponse | Promise<TResponse>) => {
-      if (!isCreated && !createChannel()) {
-        return {
-          ok: false,
-          message: 'Cannot subscribe - channel not created'
-        }
+      if (!createChannel()) {
+        return {ok: false, message: 'Cannot subscribe - channel not created'}
       }
-
       try {
-        // Use direct cyre.on() with channelId for maximum performance
+        // the engine applies the node's lock (soft lock keeps on() open)
         const result = cyre.on(channelId, handler as EventHandler)
-
         if (result.ok) {
-          handlerCount++
-          isSubscribed = true
           sensor.debug(
             `useCyre subscription created: ${channelId}`,
             'use-cyre',
             localId,
             'success'
           )
-
-          // cyre.on() already returns a real unsubscribe bound to this
-          // exact (channelId, handler) pair (see cyre-on.ts's
-          // addSingleSubscriber/removeHandler). Wrap it so THIS hook's own
-          // isSubscribed/getStats().subscribed stay accurate if the caller
-          // unsubscribes through the value on() just returned, rather than
-          // only via forget() - without this, isSubscribed would latch
-          // true forever the moment any handler was ever attached.
-          const rawUnsubscribe = result.unsubscribe
-          if (rawUnsubscribe) {
-            result.unsubscribe = () => {
-              const removed = rawUnsubscribe()
-              if (removed) {
-                handlerCount = Math.max(0, handlerCount - 1)
-                isSubscribed = handlerCount > 0
-              }
-              return removed
-            }
-          }
         }
-
         return result
       } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : String(error)
+        const errorMessage = error instanceof Error ? error.message : String(error)
         sensor.error(
           `useCyre subscription failed: ${errorMessage}`,
           'use-cyre',
           localId,
           'error'
         )
-        return {
-          ok: false,
-          message: `Subscription failed: ${errorMessage}`
-        }
+        return {ok: false, message: `Subscription failed: ${errorMessage}`}
       }
     },
 
-    get: () => {
-      try {
-        // Channel CONFIG lives in the io store, not payload state - cyre.get()
-        // returns {req, prevReq, res, metadata} (the request/response record),
-        // never the IO config this hook promises. Go straight to io.get()
-        // instead of through cyre.get() (see context/state.ts's own note on
-        // this exact distinction).
-        return io.get(channelId)
-      } catch (error) {
-        sensor.error(
-          `useCyre get failed: ${error}`,
-          'use-cyre',
-          localId,
-          'error'
-        )
-        return undefined
-      }
-    },
+    config: getConfig,
+    get: getConfig,
 
     value: () => cyre.value<TPayload>(channelId),
 
     forget: () => {
       try {
-        // Use direct cyre.forget() with channelId for maximum performance
-        const success = cyre.forget(channelId)
+        // v5: the node checks ownership and its lock; v4 compat has no
+        // node-level forget, so it goes to the engine as before
+        const success =
+          isV5 && typeof instance.forget === 'function'
+            ? instance.forget(localId)
+            : cyre.forget(channelId)
 
         if (success) {
-          isCreated = false
-          isSubscribed = false
-          handlerCount = 0
           sensor.debug(
             `useCyre channel forgotten: ${channelId}`,
             'use-cyre',
@@ -333,7 +277,6 @@ export const useCyre = <TPayload = ActionPayload, TResponse = TPayload>(
             'success'
           )
         }
-
         return success
       } catch (error) {
         sensor.error(
@@ -346,22 +289,16 @@ export const useCyre = <TPayload = ActionPayload, TResponse = TPayload>(
       }
     },
 
-    getStats: () => {
-      const depth = path ? path.split('/').filter(Boolean).length : 0
-
-      return {
-        globalId: channelId,
-        localId,
-        path,
-        isBranch: !!isBranch,
-        depth,
-        created: isCreated,
-        subscribed: isSubscribed
-      }
-    }
+    getStats: () => ({
+      globalId: channelId,
+      localId,
+      path,
+      isBranch,
+      depth: path ? path.split('/').filter(Boolean).length : 0,
+      created: isCreated(),
+      subscribed: (subscribers.get(channelId)?.handlers.length || 0) > 0
+    })
   }
-
-  return hook
 }
 
 export default useCyre

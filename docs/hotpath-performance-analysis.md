@@ -1,6 +1,28 @@
 # Cyre Hot Path Performance (v5)
 
-Measured 17 Nov 2026 on Node 22 (tsx, Linux container), Cyre 5.0.0 source. Absolute numbers vary by machine and runtime (Bun is usually faster); compare runs on the same machine. Re-run with `pnpm benchmark:speed` (`demo/speed-test-demo.ts`).
+Measured 17-18 Nov 2026 on Node 22 (tsx, Linux container), Cyre 5.0.0 source. Absolute numbers vary by machine and runtime (an Apple Silicon Mac ran the fast path at ~880k calls/s); compare runs on the same machine. Re-run with `pnpm benchmark:v5` (`demo/v5-speed-demo.ts`, the v5 API) or `pnpm benchmark:speed` (`demo/speed-test-demo.ts`).
+
+## v5 speed demo (18 Nov 2026, Node 22, container)
+
+| Measurement | Result |
+|---|---|
+| Fast path, sequential | ~550-720k calls/s |
+| Fast path, 20k fired together | ~240k calls/s |
+| Fast path, batches of 100 | ~640k calls/s |
+| Pipe: `map()` / three operators / `schema(object)` | ~570k / ~535k / ~450k calls/s |
+| Pipe skip path (`when()` false) | ~2.9M calls/s |
+| Throttle guard (1 of 20k executed) | ~950k calls/s |
+| Debounce, 5k-call burst | one execution, every caller gets its result |
+| `concurrency` limit 8, 20k queued, sync handler | ~179k calls/s |
+| `concurrency` limit 4, 200 × 5 ms jobs | ~260 ms (ideal 250 ms) |
+| Dispatch, 3 handlers (all strategies) | ~240-280k calls/s |
+| `link()` chain, 5 hops | ~110k chains/s (~550k channel calls/s) |
+| Per-call `{timeout}` / `{signal}` | ~40% / ~50% overhead (a promise + a timer/listener per call) |
+| Channel `timeout` (sync handler) | ~13% overhead |
+| One interceptor pair | ~7% overhead; none registered: no cost |
+| Calls after `lock({deep: true})` | unchanged |
+| Held channel: 50 concurrent first calls | one load, all 50 answered |
+| Mixed: 60k calls over 60 channels | ~158k calls/s, 0 unexpected failures |
 
 ## Calls per second
 

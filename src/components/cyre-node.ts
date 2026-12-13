@@ -202,7 +202,19 @@ export const createNode = (path: string): CyrePublic & {path: () => string} => {
   const branch = (id: string, options?: BranchOptions): CyreBranch | false =>
     createBranch(path, id, options)
 
+  /** a declared link whose target is a fixed id that does not exist yet */
+  const warnMissingLinkTargets = (): void => {
+    for (const entry of channelsOf(path)) {
+      const declared = entry.link
+      const to = declared && typeof declared === 'object' ? declared.to : declared
+      if (typeof to === 'string' && !io.get(to)) {
+        sensor.warn(`${entry.id} links to "${to}", which is not registered (${label} is being locked)`)
+      }
+    }
+  }
+
   const lock = (options?: LockOptions): RegisterResult => {
+    warnMissingLinkTargets()
     const mode = options?.strict ? 'strict' : 'soft'
     const count = controlState.lockNode(path, options?.deep === true, mode)
     sensor.sys(`${label} locked (${mode}${options?.deep ? ', deep' : ''})`, 'cyre-node', 'lock')

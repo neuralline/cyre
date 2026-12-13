@@ -1,14 +1,12 @@
 // test/protections/cyre-debounce.test.ts
+import {describe, it, expect, beforeEach, afterEach, vi} from 'vitest'
 import {
-  describe,
-  it,
-  expect,
-  beforeEach,
-  afterEach,
-  vi,
-  beforeAll
-} from 'vitest'
-import {cyre} from '../src/compat/v4'
+  Cyre,
+  cyre,
+  required,
+  distinct,
+  type CyreControl
+} from '../src/index'
 
 /*
 
@@ -51,26 +49,23 @@ import {cyre} from '../src/compat/v4'
 */
 
 describe('Cyre Debounce Protection', () => {
-  beforeAll(async () => {
-    await cyre.init()
-  })
+  let control: CyreControl
 
-  beforeEach(async () => {
+  beforeEach(() => {
     vi.useFakeTimers()
-    cyre.clear()
-    await cyre.init()
+    control = Cyre.init().control!
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await control.shutdown()
     vi.useRealTimers()
-    cyre.clear()
   })
 
   describe('Basic Debounce Behavior', () => {
     it('should debounce rapid calls and execute only the last one', async () => {
       const handler = vi.fn((data: any) => `processed-${data}`)
 
-      cyre.action({
+      cyre.channel({
         id: 'debounced-action',
         debounce: 500
       })
@@ -106,7 +101,7 @@ describe('Cyre Debounce Protection', () => {
     it('should reset debounce timer on each new call', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'reset-debounce',
         debounce: 1000
       })
@@ -148,7 +143,7 @@ describe('Cyre Debounce Protection', () => {
     it('should handle debounce with different payload types', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'payload-debounce',
         debounce: 300
       })
@@ -185,7 +180,7 @@ describe('Cyre Debounce Protection', () => {
     it('should execute after maxWait even with continuous calls', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'maxwait-debounce',
         debounce: 500,
         maxWait: 2000
@@ -221,7 +216,7 @@ describe('Cyre Debounce Protection', () => {
     })
 
     it('should validate maxWait is greater than debounce', () => {
-      const result = cyre.action({
+      const result = cyre.channel({
         id: 'invalid-maxwait',
         debounce: 1000,
         maxWait: 500 // Invalid: less than debounce
@@ -238,7 +233,7 @@ describe('Cyre Debounce Protection', () => {
         throw new Error('Handler failed')
       })
 
-      cyre.action({
+      cyre.channel({
         id: 'error-debounce',
         debounce: 300
       })
@@ -258,7 +253,7 @@ describe('Cyre Debounce Protection', () => {
     it('should handle channel removal during debounce', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'removable-debounce',
         debounce: 500
       })
@@ -286,14 +281,14 @@ describe('Cyre Debounce Protection', () => {
 
     it('should handle zero and negative debounce values', () => {
       // Zero debounce should be allowed (effectively disables debouncing)
-      const result1 = cyre.action({
+      const result1 = cyre.channel({
         id: 'zero-debounce',
         debounce: 0
       })
       expect(result1.ok).toBe(true)
 
       // Negative debounce should be rejected
-      const result2 = cyre.action({
+      const result2 = cyre.channel({
         id: 'negative-debounce',
         debounce: -100
       })
@@ -306,7 +301,7 @@ describe('Cyre Debounce Protection', () => {
     it('should handle high-frequency calls efficiently', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'high-freq-debounce',
         debounce: 100
       })
@@ -334,7 +329,7 @@ describe('Cyre Debounce Protection', () => {
     it('should clean up debounce timers properly', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'cleanup-debounce',
         debounce: 500
       })
@@ -344,9 +339,9 @@ describe('Cyre Debounce Protection', () => {
       // still pending
       const callPromise = cyre.call('cleanup-debounce', 'test')
 
-      // System clear should cancel the pending timer AND resolve anyone
+      // System reset should cancel the pending timer AND resolve anyone
       // still waiting on it (pendingState.clear()'s cancellation resolve)
-      cyre.clear()
+      control.reset()
 
       const result = await callPromise
       expect(result.ok).toBe(false)
@@ -358,10 +353,10 @@ describe('Cyre Debounce Protection', () => {
     it('should work with required validation', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'debounce-required',
         debounce: 300,
-        required: true
+        pipe: [required()]
       })
       cyre.on('debounce-required', handler)
 
@@ -392,10 +387,10 @@ describe('Cyre Debounce Protection', () => {
     it('should work with detectChanges', async () => {
       const handler = vi.fn()
 
-      cyre.action({
+      cyre.channel({
         id: 'debounce-changes',
         debounce: 300,
-        detectChanges: true,
+        pipe: [distinct()],
         payload: {initial: 'value'}
       })
       cyre.on('debounce-changes', handler)
@@ -421,7 +416,7 @@ describe('Cyre Debounce Protection', () => {
 
   describe('Debounce Settle Timing', () => {
     it('should not resolve before the debounce window elapses', async () => {
-      cyre.action({
+      cyre.channel({
         id: 'timing-debounce',
         debounce: 750
       })
@@ -448,7 +443,7 @@ describe('Cyre Debounce Protection', () => {
     })
 
     it('should update payload state after the debounced call actually settles', async () => {
-      cyre.action({
+      cyre.channel({
         id: 'state-debounce',
         debounce: 200,
         payload: {initial: 'state'}

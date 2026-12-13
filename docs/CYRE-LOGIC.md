@@ -82,9 +82,20 @@ Invalid combinations are refused at registration: throttle + debounce, buffer + 
 
 ## Chaining
 
-- Only `link(id, payload)` chains on v5 channels. A plain `{id, payload}` return is data (Cyre warns once per channel when one looks like a v4 chain).
-- The target must be registered. A chain stops after 10 hops (cycle guard).
-- The first response carries `metadata.intraLink` and `metadata.chainResult`.
+After a **successful** execution, the next hop is decided in this order:
+
+1. the handler returned `link(id, payload)` → that hop
+2. the channel has `intraLink: true` and the handler returned `{id, payload}` with a registered id → that hop (opt-in legacy behavior)
+3. the channel declares `link` → `'id'`, a route function of the result (`undefined` = no chain; it may also return `link(id, payload)`), or `{to, map}` (sends `map(result)`)
+4. otherwise no chain. A v5 handler returning a v4-style `{id, payload}` gets a one-time warning
+
+Then:
+- The target must be registered; otherwise the call resolves `failed` with `error: 'link-target-missing'`. A route function that throws or returns something that is not an id resolves `failed` too.
+- A chain stops after 10 hops (cycle guard).
+- A multi-handler channel links its collected result once.
+- The first response carries `metadata.intraLink` (`{id, payload, declared?}`) and `metadata.chainResult`.
+- Locking a node warns about any static `link` target on it that is not registered.
+- A primitive result on a channel with no declared `link` skips all of this (hot path).
 
 ## Locks
 

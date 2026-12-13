@@ -127,7 +127,14 @@ cyre.on('scene/select', ({heading, ordinal}) => link('scene/selected', {key: `${
 cyre.on('scene/selected', ({heading}) => setStatus(heading))
 ```
 
-Only `return link(id, payload)` chains. A returned `{id, payload}` object is plain data.
+Or declare the hop on the channel and keep the factory returning plain data:
+
+```typescript
+cyre.channel([{id: 'scene/select', link: 'scene/selected'}, {id: 'scene/selected'}])
+cyre.on('scene/select', ({heading, ordinal}) => ({key: `${ordinal}:${heading}`, heading}))
+```
+
+A declared `link` can also be a route function (`r => r.valid ? 'data/process' : 'data/reject'`) or `{to, map}`. Only `link()` or a declared `link` chains; a returned `{id, payload}` object is plain data, and a link to a channel that doesn't exist fails the call. In tests, `isLink(result)` tells a chain signal from data.
 
 ## 6. Branches: namespaces per feature
 

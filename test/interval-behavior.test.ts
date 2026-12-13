@@ -1,8 +1,17 @@
 // test/interval-behavior.test.ts
 
-import {describe, it, expect, vi, beforeEach, afterEach} from 'vitest'
-import {cyre} from '../src/compat/v4'
-import {io, timeline} from '../src/context/state' // Import timeline and io
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeAll,
+  afterAll,
+  beforeEach,
+  afterEach
+} from 'vitest'
+import {Cyre, cyre} from '../src/index'
+import type {CyreControl} from '../src/index'
 
 /**
  * CYRE Interval Behavior Test
@@ -25,13 +34,18 @@ describe('CYRE Interval Behavior', () => {
 
   // Track action IDs to clean up after each test
   const testActionIds: string[] = []
+  let control: CyreControl
+
+  beforeAll(() => {
+    const res = Cyre.init()
+    control = res.control!
+  })
 
   beforeEach(() => {
     // Mock process.exit
     vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
 
-    // Initialize cyre
-    cyre.init()
+    control.reset()
 
     // Clear our tracking array
     testActionIds.length = 0
@@ -44,6 +58,10 @@ describe('CYRE Interval Behavior', () => {
     })
 
     vi.restoreAllMocks()
+  })
+
+  afterAll(async () => {
+    await control.shutdown()
   })
 
   it(
@@ -61,8 +79,8 @@ describe('CYRE Interval Behavior', () => {
       const testStartTime = Date.now()
       const getElapsedTime = () => Date.now() - testStartTime
 
-      // Setup the action
-      cyre.action({
+      // Setup the channel
+      cyre.channel({
         id: ACTION_ID,
         payload: {counter: 0},
         interval: SMALL_INTERVAL,
@@ -112,8 +130,8 @@ describe('CYRE Interval Behavior', () => {
       const testStartTime = Date.now()
       const getElapsedTime = () => Date.now() - testStartTime
 
-      // Setup the action
-      cyre.action({
+      // Setup the channel
+      cyre.channel({
         id: ACTION_ID,
         payload: {initial: true},
         interval: SMALL_INTERVAL,
@@ -176,8 +194,8 @@ describe('CYRE Interval Behavior', () => {
           return {executed: true}
         })
 
-        // Create action
-        cyre.action({
+        // Create channel
+        cyre.channel({
           id: actionId,
           payload: {value: actionId},
           interval: SMALL_INTERVAL,
@@ -216,8 +234,8 @@ describe('CYRE Interval Behavior', () => {
       const testStartTime = Date.now()
       const getElapsedTime = () => Date.now() - testStartTime
 
-      // Setup the action
-      cyre.action({
+      // Setup the channel
+      cyre.channel({
         id: ACTION_ID,
         payload: {initial: true},
         interval: SMALL_INTERVAL,

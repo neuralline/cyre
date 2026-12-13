@@ -1,6 +1,25 @@
 // test/cyre-compile-flags.test.ts
-import {describe, it, expect, beforeEach, afterEach, vi} from 'vitest'
-import {cyre} from '../src/compat/v4'
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+  afterEach,
+  vi
+} from 'vitest'
+import {
+  Cyre,
+  cyre,
+  required,
+  schema,
+  when,
+  select,
+  map,
+  distinct
+} from '../src/index'
+import type {CyreControl} from '../src/index'
 
 /*
 
@@ -31,18 +50,28 @@ import {cyre} from '../src/compat/v4'
 */
 
 describe('Cyre Compiled Action Flags', () => {
-  beforeEach(async () => {
-    cyre.clear()
-    await cyre.init()
+  let control: CyreControl
+
+  beforeAll(() => {
+    const res = Cyre.init()
+    control = res.control!
+  })
+
+  beforeEach(() => {
+    control.reset()
   })
 
   afterEach(() => {
-    cyre.clear()
+    control.reset()
+  })
+
+  afterAll(async () => {
+    await control.shutdown()
   })
 
   describe('Fast path detection', () => {
     it('should flag a plain channel with no talents as fast path', () => {
-      const result = cyre.action({id: 'plain-channel', payload: {a: 1}})
+      const result: any = cyre.channel({id: 'plain-channel', payload: {a: 1}})
 
       expect(result.ok).toBe(true)
       expect(result.hasFastPath).toBe(true)
@@ -58,7 +87,7 @@ describe('Cyre Compiled Action Flags', () => {
       // dispatch/errorStrategy/priority/type have their own data
       // definitions but never set an operator, so they must not force a
       // channel off the fast path
-      const result = cyre.action({
+      const result: any = cyre.channel({
         id: 'plain-with-metadata',
         dispatch: 'parallel',
         errorStrategy: 'continue',
@@ -79,7 +108,10 @@ describe('Cyre Compiled Action Flags', () => {
     ])(
       'should set _hasProtections and clear _hasFastPath for %s',
       (_label, fields) => {
-        const result = cyre.action({id: `protections-${_label}`, ...fields})
+        const result: any = cyre.channel({
+          id: `protections-${_label}`,
+          ...fields
+        })
 
         expect(result.ok).toBe(true)
         expect(result.payload?._hasProtections).toBe(true)
@@ -96,7 +128,10 @@ describe('Cyre Compiled Action Flags', () => {
       // `block: false` still returns operator: 'block', so it still costs
       // the channel its fast path even though it's functionally a no-op.
       // This is a real, slightly surprising quirk worth pinning down.
-      const result = cyre.action({id: 'explicit-block-false', block: false})
+      const result: any = cyre.channel({
+        id: 'explicit-block-false',
+        block: false
+      })
 
       expect(result.ok).toBe(true)
       expect(result.payload?._hasProtections).toBe(true)
@@ -108,7 +143,7 @@ describe('Cyre Compiled Action Flags', () => {
       // true` branch) - the returned compiledAction never reaches the
       // Object.assign that sets _hasFastPath/_hasProtections/etc, it only
       // carries _isBlocked/_blockReason
-      const result = cyre.action({id: 'blocked-channel', block: true})
+      const result: any = cyre.channel({id: 'blocked-channel', block: true})
 
       expect(result.ok).toBe(false)
       expect(result.message).toContain('Channel creation failed')
@@ -120,16 +155,19 @@ describe('Cyre Compiled Action Flags', () => {
 
   describe('Processing flag', () => {
     it.each([
-      ['required', {required: true}],
-      ['schema', {schema: (p: any) => ({ok: true, data: p})}],
-      ['condition', {condition: () => true}],
-      ['selector', {selector: (p: any) => p}],
-      ['transform', {transform: (p: any) => p}],
-      ['detectChanges', {detectChanges: true}]
+      ['required', {pipe: [required()]}],
+      ['schema', {pipe: [schema((p: any) => ({ok: true, data: p}))]}],
+      ['when', {pipe: [when(() => true)]}],
+      ['select', {pipe: [select((p: any) => p)]}],
+      ['map', {pipe: [map((p: any) => p)]}],
+      ['distinct', {pipe: [distinct()]}]
     ])(
       'should set _hasProcessing and a 1-entry _pipeline for %s alone',
       (_label, fields) => {
-        const result = cyre.action({id: `processing-${_label}`, ...fields})
+        const result: any = cyre.channel({
+          id: `processing-${_label}`,
+          ...fields
+        })
 
         expect(result.ok).toBe(true)
         expect(result.payload?._hasProcessing).toBe(true)
@@ -142,14 +180,13 @@ describe('Cyre Compiled Action Flags', () => {
     )
 
     it('should accumulate one _pipeline entry per processing talent, in declaration order', () => {
-      const result = cyre.action({
+      const result: any = cyre.channel({
         id: 'multi-talent-pipeline',
-        // Declaration order matters: compileAction iterates
-        // Object.entries(action) in insertion order and pushes each
-        // talent into the pipeline as it's encountered
-        selector: (p: any) => p.data,
-        condition: () => true,
-        transform: (p: any) => ({...p, transformed: true})
+        pipe: [
+          select((p: any) => p.data),
+          when(() => true),
+          map((p: any) => ({...p, transformed: true}))
+        ]
       })
 
       expect(result.payload?._hasProcessing).toBe(true)
@@ -159,20 +196,22 @@ describe('Cyre Compiled Action Flags', () => {
     it('should actually execute the pipeline in declaration order at call time', async () => {
       const order: string[] = []
 
-      cyre.action({
+      cyre.channel({
         id: 'pipeline-execution-order',
-        selector: (p: any) => {
-          order.push('selector')
-          return p.data
-        },
-        condition: (p: any) => {
-          order.push('condition')
-          return true
-        },
-        transform: (p: any) => {
-          order.push('transform')
-          return {...p, transformed: true}
-        }
+        pipe: [
+          select((p: any) => {
+            order.push('selector')
+            return p.data
+          }),
+          when((p: any) => {
+            order.push('condition')
+            return true
+          }),
+          map((p: any) => {
+            order.push('transform')
+            return {...p, transformed: true}
+          })
+        ]
       })
 
       const handler = vi.fn()
@@ -196,7 +235,10 @@ describe('Cyre Compiled Action Flags', () => {
       ['delay + repeat', {delay: 500, repeat: 1}],
       ['repeat alone', {repeat: 5}]
     ])('should set _hasScheduling for %s', (_label, fields) => {
-      const result = cyre.action({id: `scheduling-${_label}`, ...fields})
+      const result: any = cyre.channel({
+        id: `scheduling-${_label}`,
+        ...fields
+      })
 
       expect(result.ok).toBe(true)
       expect(result.payload?._hasScheduling).toBe(true)
@@ -209,10 +251,10 @@ describe('Cyre Compiled Action Flags', () => {
 
   describe('Combined categories', () => {
     it('should set all three category flags and clear fast path when every category is present', () => {
-      const result = cyre.action({
+      const result: any = cyre.channel({
         id: 'kitchen-sink-channel',
         throttle: 1000,
-        schema: (p: any) => ({ok: true, data: p}),
+        pipe: [schema((p: any) => ({ok: true, data: p}))],
         interval: 2000,
         repeat: 2
       })
@@ -230,19 +272,9 @@ describe('Cyre Compiled Action Flags', () => {
     })
 
     it('reports the real processing-talent count in the status message (regression test)', () => {
-      // FIXED: cyre-actions.ts used to build its status message from
-      // `finalAction._processingTalents?.length` - a field
-      // compile-pipeline.ts never actually sets (it only ever sets
-      // _pipeline), so the reported count was always 0 regardless of how
-      // many talents were really compiled. This test used to pin down
-      // that buggy "0 processing talents" behavior on purpose; now that
-      // cyre-actions.ts reads `_pipeline.length` instead, it asserts the
-      // real count so a regression back to the old field would be caught.
-      const result = cyre.action({
+      const result: any = cyre.channel({
         id: 'talent-count-message-bug',
-        required: true,
-        selector: (p: any) => p,
-        transform: (p: any) => p
+        pipe: [required(), select((p: any) => p), map((p: any) => p)]
       })
 
       expect(result.payload?._pipeline).toHaveLength(3)
@@ -252,23 +284,29 @@ describe('Cyre Compiled Action Flags', () => {
 
   describe('Re-registration recomputes flags', () => {
     it('should flip _hasFastPath when a protection is removed on re-registration', () => {
-      const first = cyre.action({id: 'recompiled-channel', throttle: 500})
+      const first: any = cyre.channel({
+        id: 'recompiled-channel',
+        throttle: 500
+      })
       expect(first.hasFastPath).toBe(false)
       expect(first.payload?._hasProtections).toBe(true)
 
       // Re-registering the SAME id without throttle recompiles from
       // scratch - compileAction has no memory of the previous
       // registration, so the flags reflect only what's declared this time
-      const second = cyre.action({id: 'recompiled-channel'})
+      const second: any = cyre.channel({id: 'recompiled-channel'})
       expect(second.hasFastPath).toBe(true)
       expect(second.payload?._hasProtections).toBe(false)
     })
 
     it('should flip _hasFastPath when a protection is added on re-registration', () => {
-      const first = cyre.action({id: 'recompiled-channel-2'})
+      const first: any = cyre.channel({id: 'recompiled-channel-2'})
       expect(first.hasFastPath).toBe(true)
 
-      const second = cyre.action({id: 'recompiled-channel-2', debounce: 300})
+      const second: any = cyre.channel({
+        id: 'recompiled-channel-2',
+        debounce: 300
+      })
       expect(second.hasFastPath).toBe(false)
       expect(second.payload?._hasProtections).toBe(true)
     })

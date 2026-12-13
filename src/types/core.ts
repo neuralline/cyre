@@ -233,6 +233,13 @@ export interface IO {
    *  IntraLink `{id, payload}` chain signal - for handlers that return
    *  domain data of that shape. Default true. */
   intraLink?: boolean | 'explicit'
+  /** v5 declared chain: after a successful execution, call the next
+   *  channel with the result. A handler's own link() return overrides it.
+   *   'next/id'                          always
+   *   result => 'next/id' | undefined    routed by the result (undefined: no chain)
+   *   result => link(id, payload)        routed and reshaped
+   *   {to: 'next/id' | fn, map: fn}      routed, and sends map(result) */
+  link?: LinkTarget | {to: LinkTarget; map?: (result: any) => any}
   /** v5: ordered data pipeline - operators run in the order written.
    *  See schema/talent-definitions.ts (schema, required, when, select,
    *  map, distinct, tap). */
@@ -764,6 +771,11 @@ export interface BufferOptions {
       See docs/v5-rfc.md.
 
 */
+
+/** Where a declared link goes: a channel id, or a function of the result */
+export type LinkTarget =
+  | string
+  | ((result: any) => string | import('../components/cyre-dispatch').LinkSignal | undefined | null | false)
 
 /** Returned by an operator to stop the call with status 'skipped' */
 export type SkipSignal = typeof import('../schema/talent-definitions').SKIP

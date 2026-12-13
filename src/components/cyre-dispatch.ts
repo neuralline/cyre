@@ -62,15 +62,44 @@ export interface LinkSignal {
 export const link = (id: string, payload?: ActionPayload): LinkSignal =>
   Object.freeze({id, payload, [LINK]: true as const})
 
-const isLinkSignal = (value: unknown): boolean =>
-  !!value &&
-  typeof value === 'object' &&
-  (value as any)[LINK] === true &&
-  io.get((value as any).id) !== undefined
+/** Is this a link(id, payload) chain signal? (For tests: assert that a
+ *  handler chains, without calling the next channel.) */
+export const isLink = (value: unknown): value is LinkSignal =>
+  !!value && typeof value === 'object' && (value as any)[LINK] === true
 
-// app.ts imports this file, so its chained call entry is resolved lazily
-// to dodge the circular dependency - once, not with an `await import()`
-// on every hop
+/** A link that could not be followed: the handler ran, the chain did not */
+const linkFailed = (response: CyreResponse, from: string, message: string, error: string): CyreResponse => {
+  sensor.error(message, from, 'link')
+  return {...response, ok: false, status: 'failed', message, error}
+}
+
+/**
+ * The channel's declared `link`, applied to the handler's result:
+ *   link: 'next/id'                       always chain there
+ *   link: result => 'next/id' | undefined route by the result (undefined: no chain)
+ *   link: result => link(id, payload)     route and reshape in one
+ *   link: {to: 'next/id' | fn, map: fn}   route, and send map(result)
+ * Returns the hop to take, nothing (no chain), or an error message.
+ */
+const declaredHop = (
+  declared: NonNullable<IO['link']>,
+  result: ActionPayload
+): {id: string; payload: ActionPayload} | undefined | {error: string} => {
+  const to = typeof declared === 'object' ? declared.to : declared
+  const target = typeof to === 'function' ? to(result) : to
+  if (target === undefined || target === null || target === false) return undefined
+  if (isLink(target)) return {id: target.id, payload: target.payload}
+  if (typeof target !== 'string' || target.length === 0) {
+    return {error: `link must resolve to a channel id, link(id, payload) or undefined - got ${typeof target}`}
+  }
+  const payload = typeof declared === 'object' && declared.map ? declared.map(result) : result
+  return {id: target, payload}
+}
+
+// app.ts registers callChained once at module load. A lazy dynamic import
+// was used to break the cycle, but vitest's resetModules() can load a
+// second app copy whose io is empty while isLinkSignal still reads the
+// first - so chaining must use the same module instance as registration.
 let chainCall:
   | ((
       id: string,
@@ -78,6 +107,16 @@ let chainCall:
       depth: number
     ) => Promise<CyreResponse>)
   | undefined
+
+export const registerCallChained = (
+  fn: (
+    id: string,
+    payload: ActionPayload | undefined,
+    depth: number
+  ) => Promise<CyreResponse>
+): void => {
+  chainCall = fn
+}
 
 // `depth` is how many IntraLink hops led to the dispatch that produced
 // `response`. It is threaded call -> dispatch -> followIntraLink -> call.
@@ -92,37 +131,80 @@ const followIntraLink = async (
   // `intraLink: false` on a channel turns the shape check off for it - for
   // a handler whose return value is domain data that happens to look like
   // {id} or {id, payload}
-  if (action.intraLink === false) return response
   if (!response.ok) return response
-  if (action.intraLink === 'explicit') {
-    if (!isLinkSignal(response.payload)) {
-      // Migration aid: a v4-style {id, payload} return aimed at a real
-      // channel is data on a v5 channel. Say so once per channel.
-      if (isIntraLinkSignal(response.payload) && controlState.firstTime(`link:${action.id}`)) {
-        sensor.warn(
-          `${action.id} returned {id: '${(response.payload as any).id}', payload} - on v5 channels that is plain data. Return link(id, payload) to chain, or set intraLink: true on the channel.`
-        )
-      }
-      return response
+  // Hot path: a primitive result can only chain through a declared link
+  const result = response.payload
+  if (action.link === undefined && (result === null || typeof result !== 'object')) return response
+
+  // Which hop, if any. A handler's own link() wins over the channel's
+  // declared link; `intraLink: false` turns off return-value chaining but
+  // not a declared link (that is configuration, not a shape guess).
+  let hop: {id: string; payload: ActionPayload} | undefined
+  let declared = false
+
+  if (action.intraLink !== false && isLink(response.payload)) {
+    hop = {id: response.payload.id, payload: response.payload.payload}
+  } else if (action.intraLink !== false && action.intraLink !== 'explicit' && isIntraLinkSignal(response.payload)) {
+    // v4 behavior (cyre/compat, or intraLink: true): {id, payload} chains
+    hop = response.payload as {id: string; payload: ActionPayload}
+  } else if (action.link !== undefined) {
+    let resolved: ReturnType<typeof declaredHop>
+    try {
+      resolved = declaredHop(action.link, response.payload)
+    } catch (error) {
+      return linkFailed(
+        response,
+        action.id,
+        `${action.id}: its link threw - ${error instanceof Error ? error.message : String(error)}`,
+        'link-threw'
+      )
     }
-  } else if (!isIntraLinkSignal(response.payload)) {
-    return response
+    if (resolved && 'error' in resolved) {
+      return linkFailed(response, action.id, `${action.id}: ${resolved.error}`, 'link-invalid')
+    }
+    hop = resolved
+    declared = true
+  } else if (
+    action.intraLink === 'explicit' &&
+    isIntraLinkSignal(response.payload) &&
+    controlState.firstTime(`link:${action.id}`)
+  ) {
+    // Migration aid: a v4-style {id, payload} return aimed at a real
+    // channel is data on a v5 channel. Say so once per channel.
+    sensor.warn(
+      `${action.id} returned {id: '${(response.payload as any).id}', payload} - on v5 channels that is plain data. Return link(id, payload) to chain, declare link on the channel, or set intraLink: true.`
+    )
+  }
+
+  if (!hop) return response
+
+  // A link to a channel that does not exist is a wiring bug: fail loudly
+  // instead of handing the link object back as if it were data.
+  if (!io.get(hop.id)) {
+    return linkFailed(
+      response,
+      action.id,
+      `${action.id} links to "${hop.id}", which is not a registered channel`,
+      'link-target-missing'
+    )
   }
 
   if (depth >= MAX_CHAIN_DEPTH) {
     sensor.warn(
-      `IntraLink chain aborted after ${MAX_CHAIN_DEPTH} hops (possible cycle) at "${(response.payload as any).id}"`
+      `IntraLink chain aborted after ${MAX_CHAIN_DEPTH} hops (possible cycle) at "${hop.id}"`
     )
     return response
   }
 
-  const {id: nextId, payload: nextPayload} = response.payload as {
-    id: string
-    payload?: ActionPayload
-  }
+  const {id: nextId, payload: nextPayload} = hop
 
   if (!chainCall) {
-    chainCall = (await import('../app')).callChained
+    sensor.error(
+      action.id,
+      'IntraLink chain has no call entry - Cyre did not finish loading',
+      'intra-link'
+    )
+    return response
   }
 
   const chainResult = await chainCall(nextId, nextPayload, depth + 1)
@@ -131,7 +213,7 @@ const followIntraLink = async (
     ...response,
     metadata: {
       ...response.metadata,
-      intraLink: {id: nextId, payload: nextPayload},
+      intraLink: {id: nextId, payload: nextPayload, ...(declared ? {declared: true} : {})},
       chainResult
     }
   }
@@ -152,15 +234,24 @@ const withTimeout = <T>(
 ): Promise<T> => {
   if (!(timeout > 0)) return work
 
-  let handle: ReturnType<typeof setTimeout> | undefined
-  const timer = new Promise<never>((_, reject) => {
-    handle = setTimeout(
+  // one promise and one timer (Promise.race + finally allocated three
+  // promises per call)
+  return new Promise<T>((resolve, reject) => {
+    const handle = setTimeout(
       () => reject(new Error(`${label} timeout after ${timeout}ms`)),
       timeout
     )
+    work.then(
+      value => {
+        clearTimeout(handle)
+        resolve(value)
+      },
+      error => {
+        clearTimeout(handle)
+        reject(error)
+      }
+    )
   })
-
-  return Promise.race([work, timer]).finally(() => clearTimeout(handle))
 }
 
 // Run one handler so that a SYNCHRONOUS throw becomes a rejected promise.
@@ -430,9 +521,13 @@ const executeSingleHandler = async (
   const timeout = action._dispatchTimeout
 
   try {
-    const result = timeout
-      ? await withTimeout(invoke(handler, payload), timeout, 'Handler execution')
-      : await handler(payload)
+    // A timeout can only fire on a handler that returns a promise: a
+    // synchronous result (or throw, caught below) needs no timer at all.
+    const returned = handler(payload)
+    const result =
+      timeout && returned && typeof returned.then === 'function'
+        ? await withTimeout(Promise.resolve(returned), timeout, 'Handler execution')
+        : await returned
     const executionTime = performance.now() - startTime
 
     recordSuccess(action.id, executionTime)

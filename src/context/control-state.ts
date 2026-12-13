@@ -55,7 +55,9 @@ interface ControlStateShape {
   /** true while any interceptor is registered - one read on the call path */
   intercepting: boolean
   active: Record<string, number>
-  waiting: Record<string, Array<() => void>>
+  /** per channel: FIFO of waiters; `head` is the next to run, so taking
+   *  one is O(1) (Array.shift() copies the array - O(n²) for a long queue) */
+  waiting: Record<string, {items: Array<() => void>; head: number}>
   /** undo functions for control-owned subscriptions (onError, ...) */
   teardown: Array<() => void>
   /** keys already reported once (deprecation warnings) */
@@ -361,15 +363,23 @@ export const controlState = Object.freeze({
       state.active[id] = active + 1
       return 'run'
     }
-    const waiting = state.waiting[id] || (state.waiting[id] = [])
-    if (waiting.length >= queue) return 'reject'
-    return new Promise<void>(resolve => waiting.push(resolve))
+    const waiting = state.waiting[id] || (state.waiting[id] = {items: [], head: 0})
+    if (waiting.items.length - waiting.head >= queue) return 'reject'
+    return new Promise<void>(resolve => waiting.items.push(resolve))
   },
 
   /** hand the slot to the next waiter, or free it */
   release: (id: string): void => {
-    const next = state.waiting[id]?.shift()
-    if (next) {
+    const waiting = state.waiting[id]
+    if (waiting && waiting.head < waiting.items.length) {
+      const next = waiting.items[waiting.head]
+      waiting.items[waiting.head++] = undefined as never // let the closure go
+      if (waiting.head === waiting.items.length) delete state.waiting[id] // drained
+      else if (waiting.head > 1024 && waiting.head * 2 > waiting.items.length) {
+        // compact now and then so a long-lived queue does not keep growing
+        waiting.items = waiting.items.slice(waiting.head)
+        waiting.head = 0
+      }
       next() // slot passes straight to the waiter; active count unchanged
       return
     }
@@ -384,14 +394,14 @@ export const controlState = Object.freeze({
     const waiting = state.waiting[id]
     delete state.active[id]
     delete state.waiting[id]
-    waiting?.forEach(resume => resume())
+    waiting?.items.slice(waiting.head).forEach(resume => resume())
   },
 
   clearSlots: (): void => {
     const all = Object.values(state.waiting)
     state.active = {}
     state.waiting = {}
-    all.forEach(list => list.forEach(resume => resume()))
+    all.forEach(list => list.items.slice(list.head).forEach(resume => resume()))
   }
 })
 

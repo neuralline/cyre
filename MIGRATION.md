@@ -2,11 +2,9 @@
 
 > **Read this first: `cyre.lock()` changed meaning.** In v4 it froze everything. In v5 it freezes the root node only; branches that already exist keep registering until they lock themselves. To freeze everything, call `control.lock()`.
 
-## Two ways to migrate
+## Migration helper
 
-**Step by step:** change `import {cyre} from 'cyre'` to `import {cyre} from 'cyre/compat'`. The v4 object works unchanged on the v5 engine, including `cyre.lock()` freezing everything. Each v4 method logs a one-time deprecation warning (`CYRE_COMPAT_SILENT=1` turns them off). Then move files over to the v5 API one at a time.
-
-**All at once:** run the helper, then work through its report:
+Run the helper script, then work through its report:
 
 ```bash
 pnpm migrate:v5 src            # report: every line that needs a change, with the v5 replacement
@@ -57,7 +55,7 @@ import {cyre} from 'cyre'
 | `useMetrics`, `hottest`, `slowest`, ... | `import ... from 'cyre/metrics'` |
 | `useCloud`, `poll`, `supabaseLive` | `import ... from 'cyre/cloud'` |
 | schema builder (`object`, `string`, ...) | `import ... from 'cyre/schema'` |
-| `useCollective`, `useGroup` | `cyre/compat` only, deprecated |
+| `useCollective`, `useGroup` | removed in v5 |
 
 ## 3. Talents → `pipe`
 
