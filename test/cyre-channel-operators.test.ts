@@ -44,12 +44,16 @@ describe('Cyre Channel Operators and Talents', () => {
 
   describe('Protection Talents', () => {
     describe('Throttle Operator', () => {
-      beforeEach(() => {
+      beforeEach(async () => {
+        await control.shutdown()
         vi.useFakeTimers()
+        control = Cyre.init().control!
       })
 
-      afterEach(() => {
+      afterEach(async () => {
+        await control.shutdown()
         vi.useRealTimers()
+        control = Cyre.init().control!
       })
 
       it('should throttle rapid calls', async () => {
@@ -111,12 +115,16 @@ describe('Cyre Channel Operators and Talents', () => {
       // processCall()), or the promise just hangs. See
       // test/protections/cyre-debounce.test.ts for the full test suite
       // this mirrors at a smaller scale.
-      beforeEach(() => {
+      beforeEach(async () => {
+        await control.shutdown()
         vi.useFakeTimers()
+        control = Cyre.init().control!
       })
 
-      afterEach(() => {
+      afterEach(async () => {
+        await control.shutdown()
         vi.useRealTimers()
+        control = Cyre.init().control!
       })
 
       it('should debounce rapid calls and resolve once with the real result', async () => {
@@ -177,12 +185,16 @@ describe('Cyre Channel Operators and Talents', () => {
     describe('Buffer Operator', () => {
       // Same rewrite rationale as Debounce Operator above - buffer shares
       // the identical settle-promise mechanism (src/context/pending-state.ts).
-      beforeEach(() => {
+      beforeEach(async () => {
+        await control.shutdown()
         vi.useFakeTimers()
+        control = Cyre.init().control!
       })
 
-      afterEach(() => {
+      afterEach(async () => {
+        await control.shutdown()
         vi.useRealTimers()
+        control = Cyre.init().control!
       })
 
       it('should buffer calls with overwrite strategy', async () => {
