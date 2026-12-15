@@ -1,0 +1,54 @@
+# CYRE (`cyre`)
+
+> Zero-dependency, channel-based reactive event, scheduling, and state management engine for Node.js (>= 20), Bun (>= 1.0), and modern browsers.
+
+- Repository: https://github.com/neuralline/cyre
+- Package: https://www.npmjs.com/package/cyre (`npm install cyre`)
+- Version: 5.0.1
+- License: MIT
+
+CYRE enforces an explicit communication allowlist ("control into chaos"): modules never import each other directly or emit arbitrary unverified events. Every interaction must pass through a pre-registered channel (`cyre.channel()`), giving applications deterministic rate protections, a unified drift-compensated scheduler (`TimeKeeper`), fault-contained dispatch, and runtime registration locking (`cyre.lock()`).
+
+## Core Mental Model & Rules
+
+- **Explicit Allowlist Order:** Always register channels with `cyre.channel()` first, then attach listeners with `cyre.on()`. Calling `cyre.on()` before `cyre.channel()` does NOT create a channel (it registers an `orphanedHandler`). Calling a registered channel before a listener attaches logs a warning and queues the job in a backlog until a listener joins.
+- **Primary Read/Write Pattern:** Use `await cyre.call(id, payload)` to trigger execution, deliver payloads, and await handler responses. Use `cyre.get(id)` primarily inside `.on()` handlers to inspect current/previous state (`{ req, res, prevReq, metadata }`) without re-triggering execution.
+- **Never-Throw Response Contract:** `cyre.call()` never throws for expected rejections; it always resolves to `{ ok: boolean, status: CallStatus, payload: T, message: string, metadata?: object }`.
+- **Two-Handle Separation:** `Cyre.init()` returns `{ cyre, control }`. Pass `cyre` to application modules; keep `control` restricted to the app shell for system-wide `lock()`, `unlock()`, `clear()`, `reset()`, and `shutdown()`.
+- **Factory vs. Outpost Handlers:** Both use the exact same `cyre.on()` API. By convention, Factory handlers are 1-to-1 domain owners outside the UI layer that compute and return results or `link()` chains; Outpost handlers are 1-to-many local leaves inside UI components/modules that handle local rendering or delivery.
+- **Branch Addressing (`path + id`):** Create isolated namespaces with `useBranch(cyre, { id })` or `cyre.branch(id)`. Keep local channel IDs inside a branch slash-free (e.g., `'meter-ingest'` -> `'north/meter-ingest'`), because any `.call()` target containing `/` is resolved as an absolute global path. Slashes in a plain `id` do NOT auto-create branches.
+- **Mutually Exclusive Rate Guards:** `throttle`, `debounce`, and `buffer` cannot be combined on the same channel. With `buffer: { window, strategy: 'overwrite' | 'append' | 'ignore', maxSize? }`, the window delivers the latest, every, or the first payload; with `'append'`, 2+ calls deliver an array while 1 call delivers a bare payload (check `Array.isArray(batch)`). `maxSize` closes a window early once it has that many calls.
+
+- **Never-Throw in Workflows:** Because `cyre.call()` resolves instead of throwing, an orchestration `action` step still succeeds when its target returns `ok: false`. Follow critical actions with a `{type: 'condition', condition: () => ..., onError: 'abort'}` step to halt the workflow.
+- **Chain Failures Reach the Root:** If any `link()` hop resolves `status: 'failed'`, the root `cyre.call()` resolves `ok: false` with the innermost `message`/`error` and `metadata.failedAt` naming the broken channel. A cycle cut off at 10 hops resolves `error: 'max-chain-depth'`.
+- **`share: true`:** Calls arriving while an execution runs join it and resolve with the same response (`metadata.shared: true`); for idempotent reads under a stampede. Not allowed with `debounce`/`buffer`.
+- **Schedules Validate at Registration:** `schedule.task()` rejects an invalid cron (fields are range-checked; `MON`/`JAN` names and `7` for Sunday work), time, date or timezone with `ok: false`.
+- **Interval Channels Start on First Call:** A channel with `interval`/`repeat` does nothing until it is called once; TimeKeeper repeats it from there.
+- **History vs. Value:** `cyre.value(id)` (or `cyre.get(id).req`) is the latest payload; `cyre.history(id)` returns earlier payloads, newest first, and does NOT include the latest. The full log is `[cyre.value(id), ...cyre.history(id)]`. Both record what the channel was called with, not what its handler returned.
+- **`collectResults: 'all'`:** On multi-handler parallel channels, every successful handler output is returned as an array in `res.payload`.
+- **Slashes Are Literal:** An id like `'POST /api/v1/orders'` is a plain string key (O(1) lookup, usable as a zero-router HTTP/RPC map); it does not create branches.
+
+## Entry Points & Bundle Footprint (ESM Minified)
+
+- `cyre` (`index.js`, 6.11 KB + 110.33 KB shared core chunks): `Cyre`, `cyre`, `link`, `isLink`, `useCyre`, `useBranch`, `useLog`, `log`, `LogLevel`, and pipe helpers (`required`, `schema`, `when`, `select`, `map`, `distinct`, `tap`, `SKIP`, `FAIL`).
+- `cyre/schedule` (`schedule.js`, 6.70 KB): Calendar/cron/timezone-aware scheduling (`schedule.daily`, `schedule.weekly`, `schedule.onDate`, `schedule.interval`, `schedule.once`, `pause`, `resume`, `cancel`).
+- `cyre/orchestration` (`orchestration.js`, 0.15 KB entry stub; engine lives in the shared core chunks): Multi-step workflows (`orchestration.keep`, `orchestration.call`, `activate`, `getStatus`, `forget`) supporting `action`, `condition`, `sequential`, `parallel`, and `loop` steps.
+- `cyre/metrics` (`metrics.js`, 2.40 KB): Push-based telemetry (`useMetrics`) and analyzers (`hottest`, `slowest`, `errorProne`, `mostGated`, `findUnused`).
+- `cyre/schema` (`schema.js`, 5.87 KB): Zero-dependency composable schema validation builder.
+- `cyre/cloud` (`cloud.js`, 7.93 KB): Cloud/external source adapters (`useCloud`, `poll`, `supabaseLive`).
+
+## Documentation
+
+- [README.md](https://github.com/neuralline/cyre/blob/HEAD/README.md): Quick start, mental model, channel talents, and architecture conventions.
+- [Usage Guide](https://github.com/neuralline/cyre/blob/HEAD/docs/CYRE-USAGE-GUIDE.md): End-to-end v5 guide from initial setup to lazy-loaded held channels and branches.
+- [API Reference](https://github.com/neuralline/cyre/blob/HEAD/docs/cyre-api-reference.md): Complete method-by-method API documentation.
+- [Core Logic & Lifecycle](https://github.com/neuralline/cyre/blob/HEAD/docs/CYRE-LOGIC.md): Step-by-step call execution pipeline, locks, and TimeKeeper internals.
+- [Channel Architecture](https://github.com/neuralline/cyre/blob/HEAD/docs/channel-architecture.md): Why explicit channels instead of open event types.
+- [v4 to v5 Migration Guide](https://github.com/neuralline/cyre/blob/HEAD/MIGRATION.md): Upgrading from v4 (`cyre.action`, `IntraLink`, flat talent fields) to v5 (`cyre.channel`, `link()`, `pipe`).
+
+## Examples
+
+- [01 Hello Cyre](https://github.com/neuralline/cyre/blob/HEAD/demo/01-hello-cyre.ts): channel -> on -> call, the response contract, and the two handles.
+- [02 Protections & Pipe](https://github.com/neuralline/cyre/blob/HEAD/demo/02-protections-and-pipe.ts): throttle/debounce/buffer and the ordered operator pipe.
+- [03 Factory, Outpost & Branches](https://github.com/neuralline/cyre/blob/HEAD/demo/03-factory-outpost-branches.ts): Recommended application structure with branches, typed `useCyre`, and `cyre.lock()`.
+- [04 TimeKeeper, Schedule & Orchestration](https://github.com/neuralline/cyre/blob/HEAD/demo/04-timekeeper-schedule-orchestration.ts): cron, IANA timezones, DST-safe triggers, multi-step workflows, and live metrics.

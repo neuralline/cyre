@@ -132,7 +132,10 @@ const logToConsole = (level: LogLevel, message: string, context?: any) => {
     const logMessage = `%c[${timestamp}] ${levelName}: ${formattedMessage}`
 
     // Use appropriate console method based on level
-    if (level >= LogLevel.ERROR) {
+    // SUCCESS and SYS rank above ERROR so they always pass the print
+    // threshold, but they are not errors: only ERROR/CRITICAL go to
+    // console.error (they used to show red in browser devtools on init)
+    if (level === LogLevel.ERROR || level === LogLevel.CRITICAL) {
       console.error(logMessage, style)
     } else if (level === LogLevel.WARN) {
       console.warn(logMessage, style)
@@ -163,7 +166,10 @@ const logToConsole = (level: LogLevel, message: string, context?: any) => {
     const logOutput = `${color}[${timestamp}] ${levelName}: ${formattedMessage}${reset}`
 
     // Output based on level
-    if (level >= LogLevel.ERROR) {
+    // SUCCESS and SYS rank above ERROR so they always pass the print
+    // threshold, but they are not errors: only ERROR/CRITICAL go to
+    // console.error (they used to show red in browser devtools on init)
+    if (level === LogLevel.ERROR || level === LogLevel.CRITICAL) {
       console.error(logOutput)
     } else if (level === LogLevel.WARN) {
       console.warn(logOutput)

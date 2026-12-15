@@ -357,12 +357,17 @@ export const payloadState = {
 // This used to compare ONE level deep by reference: two payloads that were
 // equal but freshly built ({user: {id: 1}} twice) counted as "changed", so
 // detectChanges never deduped anything nested. It now recurses through
-// plain objects and arrays, compares Dates by time, and stops at
-// MAX_COMPARE_DEPTH - below that it falls back to reference equality, which
-// also keeps a cyclic payload from recursing forever. Mismatches exit on
+// plain objects and arrays and compares Dates by time. Mismatches exit on
 // the first difference, so a changed payload stays cheap; only a payload
 // that really is equal pays for the full walk, and that walk is what saves
 // the handler execution.
+//
+// Past MAX_COMPARE_DEPTH it hands the rest of the walk to
+// deepEqualsTracked(): iterative (no call stack to overflow) and
+// cycle-aware, so two separately built circular payloads (a.self = a,
+// b.self = b) compare equal instead of reading as "changed" at the cap.
+// Ordinary payloads never get that deep, so the hot path allocates
+// nothing.
 //
 // Not detectable here: mutating the SAME object you passed last time. Cyre
 // stores the reference, not a copy, so there is no "before" to compare
@@ -380,7 +385,7 @@ export const fastEquals = (a: any, b: any, depth = 0): boolean => {
     return a !== a && b !== b
   }
 
-  if (depth >= MAX_COMPARE_DEPTH) return false
+  if (depth >= MAX_COMPARE_DEPTH) return deepEqualsTracked(a, b)
 
   const arrayA = Array.isArray(a)
   if (arrayA !== Array.isArray(b)) return false
@@ -411,6 +416,59 @@ export const fastEquals = (a: any, b: any, depth = 0): boolean => {
   for (const key of keysA) {
     if (!(key in b)) return false
     if (!fastEquals(a[key], b[key], depth + 1)) return false
+  }
+  return true
+}
+
+/**
+ * Deep equality for whatever fastEquals() did not finish within
+ * MAX_COMPARE_DEPTH. Same rules (plain objects, arrays, Dates, NaN; other
+ * prototypes only by reference), but walked with an explicit stack and a
+ * record of the (a, b) pairs already under comparison: a pair met again is
+ * a cycle, assumed equal, so circular structures terminate and compare by
+ * shape. The pair record lives only for this one call.
+ */
+const deepEqualsTracked = (a: any, b: any): boolean => {
+  const comparing = new Map<object, Set<object>>()
+  const pending: Array<[any, any]> = [[a, b]]
+
+  while (pending.length > 0) {
+    const [x, y] = pending.pop()!
+    if (x === y) continue
+    if (x === null || y === null || x === undefined || y === undefined) return false
+    if (typeof x !== 'object' || typeof y !== 'object') {
+      if (x !== x && y !== y) continue // NaN
+      return false
+    }
+
+    let partners = comparing.get(x)
+    if (partners?.has(y)) continue // already under comparison: a cycle
+    if (!partners) comparing.set(x, (partners = new Set()))
+    partners.add(y)
+
+    const arrayX = Array.isArray(x)
+    if (arrayX !== Array.isArray(y)) return false
+    if (arrayX) {
+      if (x.length !== y.length) return false
+      for (let i = 0; i < x.length; i++) pending.push([x[i], y[i]])
+      continue
+    }
+
+    if (x instanceof Date || y instanceof Date) {
+      if (!(x instanceof Date && y instanceof Date && x.getTime() === y.getTime())) return false
+      continue
+    }
+
+    const proto = Object.getPrototypeOf(x)
+    if (proto !== Object.getPrototypeOf(y)) return false
+    if (proto !== Object.prototype && proto !== null) return false
+
+    const keys = Object.keys(x)
+    if (keys.length !== Object.keys(y).length) return false
+    for (const key of keys) {
+      if (!(key in y)) return false
+      pending.push([x[key], y[key]])
+    }
   }
   return true
 }

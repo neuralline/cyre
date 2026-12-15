@@ -15,7 +15,8 @@
 // All channels are registered up front and cyre.lock()'d before any
 // benchmark runs, following this project's own demo convention (see
 // claude/cyre-codebase-analysis.md Update 3).
-import {cyre, log} from '../src/compat/v4'
+import {Cyre, cyre, log, map, schema, select, when} from '../src'
+import {orchestration} from '../src/entries/orchestration'
 import {fast, memoize, object, number} from '../src/schema/cyre-schema'
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -82,6 +83,25 @@ async function benchConcurrent(
   return record(name, iterations, now() - start, note)
 }
 
+// Scheduling: in v5 a debounced/buffered call resolves when its window fires,
+// so awaiting each one would wait out every window. Time only the calls, then
+// let the open window settle outside the measurement.
+async function benchSchedule(
+  name: string,
+  iterations: number,
+  run: (i: number) => Promise<any>,
+  note?: string
+): Promise<BenchResult> {
+  const promises: Promise<any>[] = []
+  const start = now()
+  for (let i = 0; i < iterations; i++) {
+    promises.push(run(i))
+  }
+  const result = record(name, iterations, now() - start, note)
+  await Promise.all(promises)
+  return result
+}
+
 // Synchronous: no async/await overhead at all - used for the raw schema
 // builder helpers, which are plain functions, not cyre.call().
 function benchSync(
@@ -97,7 +117,7 @@ function benchSync(
   return record(name, iterations, now() - start, note)
 }
 
-await cyre.init()
+const {control} = Cyre.init()
 
 // =============================================================================
 // 0) REGISTRATION - every channel/handler/orchestration this file needs,
@@ -105,20 +125,22 @@ await cyre.init()
 // =============================================================================
 
 // 1) plain fast path - no protections, no pipeline, one handler
-cyre.action({id: 'speed/fast-path'})
+cyre.channel({id: 'speed/fast-path'})
 cyre.on('speed/fast-path', (payload: {n: number}) => payload)
 
 // 2) schema validation only
-cyre.action({id: 'speed/schema-only', schema: object({n: number()})})
+cyre.channel({id: 'speed/schema-only', pipe: [schema(object({n: number()}))]})
 cyre.on('speed/schema-only', (payload: {n: number}) => payload)
 
-// 3) full compiled pipeline - schema -> condition -> selector -> transform
-cyre.action({
+// 3) full compiled pipeline - schema -> when -> select -> map
+cyre.channel({
   id: 'speed/full-pipeline',
-  schema: object({n: number()}),
-  condition: (payload: {n: number}) => payload.n >= 0,
-  selector: (payload: {n: number}) => payload,
-  transform: (payload: {n: number}) => ({...payload, doubled: payload.n * 2})
+  pipe: [
+    schema(object({n: number()})),
+    when((payload: {n: number}) => payload.n >= 0),
+    select((payload: {n: number}) => payload),
+    map((payload: {n: number}) => ({...payload, doubled: payload.n * 2}))
+  ]
 })
 cyre.on(
   'speed/full-pipeline',
@@ -127,13 +149,13 @@ cyre.on(
 
 // 4) protections - throttle/debounce/buffer, each on its own channel so one
 // guard's state doesn't interfere with another's during the benchmark loop
-cyre.action({id: 'speed/throttled', throttle: 50})
+cyre.channel({id: 'speed/throttled', throttle: 50})
 cyre.on('speed/throttled', (payload: {n: number}) => payload)
 
-cyre.action({id: 'speed/debounced', debounce: 20})
+cyre.channel({id: 'speed/debounced', debounce: 20})
 cyre.on('speed/debounced', (payload: {n: number}) => payload)
 
-cyre.action({id: 'speed/buffered', buffer: {window: 50, strategy: 'append'}})
+cyre.channel({id: 'speed/buffered', buffer: {window: 50, strategy: 'append'}})
 cyre.on('speed/buffered', (payload: {n: number}[]) => payload)
 
 // 5) dispatch strategies - same 3 lightweight synchronous handlers on each,
@@ -146,7 +168,7 @@ const DISPATCH_STRATEGIES = [
 ] as const
 for (const strategy of DISPATCH_STRATEGIES) {
   const id = `speed/dispatch-${strategy}`
-  cyre.action({id, dispatch: strategy, dispatchTimeout: 2000})
+  cyre.channel({id, dispatch: strategy, timeout: 2000})
   for (let h = 0; h < 3; h++) {
     cyre.on(id, (payload: {n: number}) => ({handler: h, n: payload.n}))
   }
@@ -154,9 +176,9 @@ for (const strategy of DISPATCH_STRATEGIES) {
 
 // 6) orchestration - one plain action step targeting its own channel, so
 // its overhead can be compared directly against calling that channel plainly
-cyre.action({id: 'speed/orch-target'})
+cyre.channel({id: 'speed/orch-target'})
 cyre.on('speed/orch-target', (payload: {n: number}) => payload)
-cyre.orchestration.keep({
+orchestration.keep({
   id: 'speed/orchestration-test',
   triggers: [],
   workflow: [{name: 'run', type: 'action', targets: 'speed/orch-target'}]
@@ -272,13 +294,13 @@ console.log(
     `${accepted}/${iterations} accepted, rest rejected within the window`
   )
 }
-await benchSequential(
+await benchSchedule(
   'debounce (20ms) scheduling',
   2000,
   i => cyre.call('speed/debounced', {n: i}),
   'every call reschedules the same window'
 )
-await benchSequential(
+await benchSchedule(
   'buffer (50ms, append) scheduling',
   2000,
   i => cyre.call('speed/buffered', {n: i}),
@@ -299,7 +321,7 @@ await benchSequential('plain channel call (baseline)', 5000, i =>
   cyre.call('speed/orch-target', {n: i})
 )
 await benchSequential('orchestration.call() (1-step workflow)', 5000, i =>
-  cyre.orchestration.call('speed/orchestration-test', {n: i})
+  orchestration.call('speed/orchestration-test', {n: i})
 )
 
 // =============================================================================
@@ -323,4 +345,4 @@ log.sys(
 // Every protection window opened in section 6 was one-shot and waited out
 // above; the orchestration and every plain channel used here are call()-only
 // (no interval/repeat) - nothing is left running, safe to end the process.
-cyre.shutdown()
+await control?.shutdown()

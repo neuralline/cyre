@@ -121,39 +121,61 @@ const weekdayOf = (year: number, month: number, day: number): number =>
 
 // --- cron field parsing ---------------------------------------------------
 
-// '*' | '*/n' | 'a' | 'a-b' | 'a-b/n' | comma-separated list of the above
+// '*' | '*/n' | 'a' | 'a-b' | 'a-b/n' | comma-separated list of the above.
+// Values may be names where cron allows them (MON, JAN - see `names`).
+// Every value is range-checked: '61 25 * * *' used to parse into an empty
+// minute set and a schedule that silently never fired.
 const parseCronField = (
   field: string,
   min: number,
-  max: number
+  max: number,
+  names?: readonly string[],
+  // day-of-week: 7 is Sunday too
+  wrapMaxToMin = false
 ): Set<number> => {
   const values = new Set<number>()
+  const toNumber = (token: string): number => {
+    const named = names?.indexOf(token.toUpperCase()) ?? -1
+    if (named >= 0) return named + min
+    return /^\d+$/.test(token) ? Number(token) : NaN
+  }
+  const limit = wrapMaxToMin ? max + 1 : max
 
   for (const part of field.split(',')) {
-    const [range, stepStr] = part.split('/')
-    const step = stepStr ? parseInt(stepStr, 10) : 1
+    const [range, stepStr, extra] = part.split('/')
+    const step = stepStr === undefined ? 1 : /^\d+$/.test(stepStr) ? Number(stepStr) : NaN
     let start = min
     let end = max
 
     if (range !== '*') {
-      if (range.includes('-')) {
-        const [s, e] = range.split('-').map(Number)
-        start = s
-        end = e
-      } else {
-        start = end = Number(range)
-      }
+      const bounds = range.split('-')
+      start = bounds.length > 2 ? NaN : toNumber(bounds[0])
+      end = bounds.length === 2 ? toNumber(bounds[1]) : stepStr === undefined ? start : max
     }
 
-    if (Number.isNaN(start) || Number.isNaN(end) || Number.isNaN(step)) {
-      throw new Error(`Invalid cron field: "${field}"`)
+    if (
+      extra !== undefined ||
+      Number.isNaN(start) ||
+      Number.isNaN(end) ||
+      Number.isNaN(step) ||
+      step < 1 ||
+      start < min ||
+      end > limit ||
+      start > end
+    ) {
+      throw new Error(
+        `Invalid cron field "${field}" - values must be ${min}-${limit}${names ? ` or ${names[0]}-${names[names.length - 1]}` : ''}`
+      )
     }
 
-    for (let v = start; v <= end; v += step) values.add(v)
+    for (let v = start; v <= end; v += step) values.add(wrapMaxToMin && v === max + 1 ? min : v)
   }
 
   return values
 }
+
+const MONTH_NAMES = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'] as const
+const DAY_NAMES = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'] as const
 
 interface CronSets {
   minute: Set<number>
@@ -177,8 +199,8 @@ const parseCron = (expression: string): CronSets => {
     minute: parseCronField(minute, 0, 59),
     hour: parseCronField(hour, 0, 23),
     dom: parseCronField(dom, 1, 31),
-    month: parseCronField(month, 1, 12),
-    dow: parseCronField(dow, 0, 6),
+    month: parseCronField(month, 1, 12, MONTH_NAMES),
+    dow: parseCronField(dow, 0, 6, DAY_NAMES, true),
     domRestricted: dom !== '*',
     dowRestricted: dow !== '*'
   }
@@ -293,4 +315,45 @@ export const computeNextOccurrence = (
   return undefined
 }
 
-export default {computeNextOccurrence}
+/**
+ * Check a calendar trigger without arming it: returns what is wrong, or
+ * undefined when it is valid. schedule.task() calls this at registration so
+ * a bad cron, time, date or timezone fails loudly there - before, it failed
+ * (or silently produced no occurrence) only when the trigger was armed.
+ */
+export const validateRecurrence = (trigger: RecurrenceTrigger): string | undefined => {
+  if (trigger.timezone !== undefined) {
+    try {
+      new Intl.DateTimeFormat('en-US', {timeZone: trigger.timezone})
+    } catch {
+      return `Unknown timezone "${trigger.timezone}" - use an IANA name like 'Europe/London'`
+    }
+  }
+  if (trigger.time !== undefined) {
+    const match = /^(\d{1,2}):(\d{2})$/.exec(trigger.time)
+    if (!match || Number(match[1]) > 23 || Number(match[2]) > 59) {
+      return `Invalid time "${trigger.time}" - use 24-hour 'HH:MM', e.g. '09:30'`
+    }
+  }
+  if (trigger.date !== undefined) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trigger.date)
+    const [y, m, d] = match ? match.slice(1).map(Number) : []
+    const real = match && new Date(Date.UTC(y, m - 1, d))
+    if (!real || real.getUTCMonth() !== m - 1 || real.getUTCDate() !== d) {
+      return `Invalid date "${trigger.date}" - use a real 'YYYY-MM-DD' date`
+    }
+  }
+  if (trigger.days?.some(day => !Number.isInteger(day) || day < 0 || day > 6)) {
+    return `Invalid days ${JSON.stringify(trigger.days)} - use 0 (Sunday) to 6 (Saturday)`
+  }
+  if (trigger.cron !== undefined) {
+    try {
+      parseCron(trigger.cron)
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error)
+    }
+  }
+  return undefined
+}
+
+export default {computeNextOccurrence, validateRecurrence}

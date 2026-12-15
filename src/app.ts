@@ -127,7 +127,11 @@ export interface CyreCore {
   ) => {ok: boolean; payload: number | null; message: string}
   action: (config: IO | IO[]) => {ok: boolean; message: string; payload?: any}
   on: (id: string, handler: EventHandler) => SubscriptionResponse
-  call: (id: string, payload?: ActionPayload) => Promise<CyreResponse>
+  call: (
+    id: string,
+    payload?: ActionPayload,
+    cancelled?: () => boolean
+  ) => Promise<CyreResponse>
   forget: (id: string) => boolean
   /** Reset one channel's stored payload to its default (see resetPayload) */
   resetPayload: (id: string) => boolean
@@ -204,9 +208,7 @@ const initSync = (
 
     sensor.debug('system', 'success', 'system-initialization')
 
-    sensor.success('Cyre initialized with system intelligence')
-    sensor.success('initialize', 'Cyre initialized with system intelligence')
-    sensor.debug('System online!')
+    sensor.success('Cyre online')
 
     return {ok: true, payload: Date.now(), message: MSG.ONLINE}
   } catch (error) {
@@ -311,8 +313,9 @@ const action = (
  */
 export const call = (
   id: string,
-  payload?: ActionPayload
-): Promise<CyreResponse> => callChained(id, payload, 0)
+  payload?: ActionPayload,
+  cancelled?: () => boolean
+): Promise<CyreResponse> => callChained(id, payload, 0, cancelled)
 
 /**
  * First call into a held branch: run its loader (once - concurrent calls
@@ -322,7 +325,8 @@ const callHeld = async (
   id: string,
   payload: ActionPayload | undefined,
   chainDepth: number,
-  held: {path: string; loader: {load: () => unknown; lockAfterLoad: boolean}}
+  held: {path: string; loader: {load: () => unknown; lockAfterLoad: boolean}},
+  cancelled?: () => boolean
 ): Promise<CyreResponse> => {
   const loaded = await controlState.loadBranch(held.path)
   if (!loaded.ok) {
@@ -335,7 +339,76 @@ const callHeld = async (
     sensor.error(message)
     return {ok: false, payload: null, message, status: 'rejected'}
   }
-  return callCore(id, payload, chainDepth)
+  return callCore(id, payload, chainDepth, cancelled)
+}
+
+/**
+ * Buffer windows. A window opens on the first call and closes after
+ * `buffer.window` ms (or early at `buffer.maxSize` calls - see the buffer
+ * branch in runGates). Closing takes the window's payload and callers OUT
+ * of the shared stores before dispatching: with 'append' a call arriving
+ * mid-dispatch used to be appended onto the batch already being delivered,
+ * and the next window then delivered it a second time. A call that lands
+ * during the dispatch belongs to the NEXT window, which is opened for it
+ * once the dispatch finishes.
+ */
+const openBufferWindow = (channelId: string, fallback: ActionPayload | undefined): void => {
+  const window = io.get(channelId)?.buffer?.window
+  if (!window || window <= 0) return
+  TimeKeeper.keep(window, () => closeBufferWindow(channelId, fallback), 1, `buffer-${channelId}`)
+}
+
+const closeBufferWindow = async (
+  channelId: string,
+  fallback: ActionPayload | undefined,
+  // false for an early maxSize close: its window timer is already gone, so
+  // calls arriving during the dispatch open the next window themselves
+  reopen = true
+): Promise<CyreResponse> => {
+  const entry = pendingState.take(channelId)
+  const hadEntry = bufferState.has(channelId)
+  const finalPayload = hadEntry ? bufferState.get(channelId) : fallback
+  bufferState.forget(channelId)
+
+  // Whatever arrived during the dispatch needs a window of its own
+  const reopenIfNeeded = (): void => {
+    if (reopen && bufferState.has(channelId) && io.get(channelId)) openBufferWindow(channelId, fallback)
+  }
+
+  try {
+    // Look the channel up now, by id - not the record this window was
+    // opened with. forget() + re-register between open and fire used to
+    // deliver the old buffered payload to the NEW channel's handlers under
+    // the old config.
+    const live = io.get(channelId)
+    if (!live) {
+      bufferState.forget(channelId)
+      const gone: CyreResponse = {
+        ok: false,
+        payload: null,
+        message: 'Buffered execution failed: channel no longer exists',
+        status: 'cancelled'
+      }
+      entry?.resolve(gone)
+      return gone
+    }
+
+    const result = await processCall(live, finalPayload)
+    entry?.resolve(result)
+    reopenIfNeeded()
+    return result
+  } catch (error) {
+    const errorResult: CyreResponse = {
+      ok: false,
+      payload: null,
+      message: `Buffer execution failed: ${error}`,
+      error: String(error),
+      status: 'failed'
+    }
+    entry?.resolve(errorResult)
+    reopenIfNeeded()
+    return errorResult
+  }
 }
 
 /**
@@ -524,90 +597,30 @@ const runGates = async (
     io.touch(action.id, {_bufferCount: (action._bufferCount || 0) + 1})
 
     const bufferId = `buffer-${action.id}`
-    const bufferConfig = action.buffer
+    const {strategy, maxSize} = action.buffer
     const channelId = action.id
 
     const existingPending = pendingState.get(channelId)
 
-    // Use dedicated append method for buffer strategy
-    if (bufferConfig.strategy === 'append') {
-      bufferState.append(channelId, req)
-    } else {
-      bufferState.set(channelId, req) // Default overwrite
-    }
+    if (strategy === 'append') bufferState.append(channelId, req)
+    else if (strategy === 'ignore') bufferState.keepFirst(channelId, req)
+    else bufferState.set(channelId, req) // default 'overwrite'
 
-    if (!timeline.get(bufferId)) {
-      // A named, self-recursive opener rather than a single inline
-      // TimeKeeper.keep call: if a new payload lands while this window's
-      // callback is still dispatching (processCall can take a while),
-      // the window re-opens itself for that payload instead of leaving
-      // it stranded with nothing scheduled to collect it.
-      const openBufferWindow = (): void => {
-        TimeKeeper.keep(
-          bufferConfig.window,
-          async () => {
-            // The window closes here. Take its payload and its callers
-            // OUT of the shared stores before dispatching: with the
-            // 'append' strategy a call arriving mid-dispatch used to be
-            // appended onto the batch already being delivered, and the
-            // next window then delivered those items a second time.
-            const entry = pendingState.take(channelId)
-            const hadEntry = bufferState.has(channelId)
-            const finalPayload = hadEntry ? bufferState.get(channelId) : req
-            bufferState.forget(channelId)
+    if (!timeline.get(bufferId)) openBufferWindow(channelId, req)
 
-            // Whatever arrived during the dispatch needs a window of
-            // its own
-            const reopenIfNeeded = (): void => {
-              if (bufferState.has(channelId) && io.get(channelId)) {
-                openBufferWindow()
-              }
-            }
-
-            try {
-              // Look the channel up now, by id - not the record this
-              // window was opened with. forget() + re-register between
-              // open and fire used to deliver the old buffered payload
-              // to the NEW channel's handlers under the old config.
-              const live = io.get(channelId)
-              if (!live) {
-                bufferState.forget(channelId)
-                const gone: CyreResponse = {
-                  ok: false,
-                  payload: null,
-                  message: 'Buffered execution failed: channel no longer exists',
-                  status: 'cancelled'
-                }
-                entry?.resolve(gone)
-                return gone
-              }
-
-              const result = await processCall(live, finalPayload)
-              entry?.resolve(result)
-              reopenIfNeeded()
-              return result
-            } catch (error) {
-              const errorResult: CyreResponse = {
-                ok: false,
-                payload: null,
-                message: `Buffer execution failed: ${error}`,
-                error: String(error),
-                status: 'failed'
-              }
-              entry?.resolve(errorResult)
-              reopenIfNeeded()
-              return errorResult
-            }
-          },
-          1,
-          bufferId
-        )
-      }
-
-      openBufferWindow()
-    }
-
+    // Join this window's settle promise BEFORE a maxSize flush can take it
     const {promise} = existingPending ?? pendingState.create(channelId)
+
+    // maxSize: the window closes when it has been open `window` ms or has
+    // collected maxSize calls, whichever comes first. The full batch is
+    // sealed right here, synchronously (closeBufferWindow detaches the
+    // payload and callers before its first await), so a synchronous burst
+    // cannot overfill it: call maxSize + 1 already starts the next window.
+    if (maxSize !== undefined && maxSize > 0 && bufferState.count(channelId) >= maxSize) {
+      TimeKeeper.forget(bufferId)
+      void closeBufferWindow(channelId, req, false)
+    }
+
     return promise
   }
 
@@ -627,7 +640,48 @@ const sleep = (ms: number): Promise<void> =>
 const runWithExtras = async (
   action: IO,
   req: ActionPayload | undefined,
-  chainDepth: number
+  chainDepth: number,
+  cancelled?: () => boolean
+): Promise<CyreResponse> => {
+  if (!action.share) return runExtras(action, req, chainDepth, cancelled)
+
+  // share: true - one execution at a time, and every call that arrives
+  // while it runs joins it instead of running again. The entry lives in
+  // pendingState (the same store debounce/buffer use to share one result
+  // per window) under its own key, so it never collides with those.
+  const key = `share:${action.id}`
+  const inflight = pendingState.get(key)
+  if (inflight) {
+    const joined = await inflight.promise
+    return {...joined, metadata: {...joined.metadata, shared: true}}
+  }
+
+  pendingState.create(key)
+  let response: CyreResponse | undefined
+  try {
+    // no `cancelled` here: callers that joined depend on this execution
+    // even if the caller who started it gives up
+    response = await runExtras(action, req, chainDepth)
+    return response
+  } catch (error) {
+    response = {
+      ok: false,
+      payload: null,
+      message: `Shared execution failed: ${error instanceof Error ? error.message : String(error)}`,
+      error: String(error),
+      status: 'failed'
+    }
+    return response
+  } finally {
+    pendingState.take(key)?.resolve(response!)
+  }
+}
+
+const runExtras = async (
+  action: IO,
+  req: ActionPayload | undefined,
+  chainDepth: number,
+  cancelled?: () => boolean
 ): Promise<CyreResponse> => {
   const concurrency = action.concurrency as {limit: number; queue: number} | undefined
   let queued = false
@@ -645,6 +699,18 @@ const runWithExtras = async (
     if (slot !== 'run') {
       queued = true
       await slot
+      // the caller gave up (AbortSignal or call timeout) while this call
+      // waited: hand the slot straight back instead of running the handler
+      // for nobody
+      if (cancelled?.()) {
+        controlState.release(action.id)
+        return {
+          ok: false,
+          payload: null,
+          message: `Call cancelled while queued: ${action.id}`,
+          status: 'cancelled'
+        }
+      }
       // the channel may have been forgotten while this call waited
       if (!io.get(action.id)) {
         controlState.release(action.id)
@@ -664,8 +730,14 @@ const runWithExtras = async (
     if (retry) {
       // only execution failures are retried - a payload the pipe rejected
       // would be rejected again
+      // nor is a failure further down a link() chain: retrying would re-run
+      // this channel's handler (and its side effects) for another
+      // channel's error
       const retryable = (r: CyreResponse): boolean =>
-        r.status === 'failed' && r.metadata?.validationPassed !== false
+        r.status === 'failed' &&
+        r.metadata?.validationPassed !== false &&
+        r.metadata?.failedAt === undefined &&
+        r.error !== 'max-chain-depth'
       for (let attempt = 1; attempt <= retry.attempts && retryable(response); attempt++) {
         const wait =
           typeof retry.backoff === 'function' ? retry.backoff(attempt) : retry.backoff || 0
@@ -696,19 +768,21 @@ const runWithExtras = async (
 export const callChained = (
   id: string,
   payload: ActionPayload | undefined,
-  chainDepth: number
+  chainDepth: number,
+  cancelled?: () => boolean
 ): Promise<CyreResponse> =>
   // One boolean read on the hot path; interceptors are opt-in
   controlState.isIntercepting()
-    ? callIntercepted(id, payload, chainDepth)
-    : callCore(id, payload, chainDepth)
+    ? callIntercepted(id, payload, chainDepth, cancelled)
+    : callCore(id, payload, chainDepth, cancelled)
 
 registerCallChained(callChained)
 
 const callIntercepted = async (
   id: string,
   payload: ActionPayload | undefined,
-  chainDepth: number
+  chainDepth: number,
+  cancelled?: () => boolean
 ): Promise<CyreResponse> => {
   let stopped: CyreResponse | undefined
   try {
@@ -721,7 +795,7 @@ const callIntercepted = async (
       status: 'rejected'
     }
   }
-  const response = stopped ?? (await callCore(id, payload, chainDepth))
+  const response = stopped ?? (await callCore(id, payload, chainDepth, cancelled))
   controlState.runAfter(id, payload, response)
   return response
 }
@@ -729,7 +803,9 @@ const callIntercepted = async (
 const callCore = async (
   id: string,
   payload: ActionPayload | undefined,
-  chainDepth: number
+  chainDepth: number,
+  // set by node.call({signal, timeout}): true once that caller has settled
+  cancelled?: () => boolean
 ): Promise<CyreResponse> => {
   // Cheapest possible hot-path cost - a single module-level integer
   // increment (see context/state.ts's callTracker), counting every call
@@ -755,7 +831,7 @@ const callCore = async (
       // v5 held branch: the id is under a branch that registers its
       // channels on first need. Load it, then take the call.
       const held = controlState.branchLoaderFor(id)
-      if (held) return await callHeld(id, payload, chainDepth, held)
+      if (held) return await callHeld(id, payload, chainDepth, held, cancelled)
       sensor.error(`${MSG.CALL_INVALID_ID}: ${id}. Channel does not exist`)
       return {
         ok: false,
@@ -764,13 +840,12 @@ const callCore = async (
         status: 'rejected'
       }
     } else if (action._isBlocked) {
-      sensor.critical(`${MSG.CALL_NOT_RESPONDING}: ${id}`)
-      return {
-        ok: false,
-        payload: null,
-        message: `${MSG.CALL_NOT_RESPONDING}: ${id}`,
-        status: 'rejected'
-      }
+      // block: true is a deliberate kill switch, not an outage: say so
+      // plainly, at warning level (it used to log a CRITICAL "Call timeout -
+      // channel is not responding")
+      const message = `${MSG.CALL_BLOCKED}: ${id}`
+      sensor.warn(message)
+      return {ok: false, payload: null, message, status: 'rejected', error: 'blocked'}
     }
 
     const {allowed, messages} = metricsState.canCall()
@@ -811,7 +886,7 @@ const callCore = async (
 
     // v5 retry / concurrency wrap the gated execution
     if (action._hasExtras) {
-      return await runWithExtras(action, req, chainDepth)
+      return await runWithExtras(action, req, chainDepth, cancelled)
     }
 
     // No throttle/debounce/buffer: straight to processCall, without the
@@ -974,8 +1049,11 @@ const clearPayloads = (id?: string, options?: {keepWindows?: boolean}): number =
 }
 
 /**
- * cyre.shutdown() - reset() and then exit the host process (Node), as documented. Pass {exit: false} to stop Cyre
- * without ending the process (a server that keeps running, tests, an embedding app).
+ * Engine shutdown behind control.shutdown(): reset(), and exit the host
+ * process (Node) only when asked with {exit: true}. A library should not end
+ * its host unasked - a server still has to close its own resources, a test
+ * runner must survive, and browsers have no process. Matches the public
+ * control.shutdown() default (see CHANGELOG 5.0.0).
  */
 const shutdown = (options?: {readonly exit?: boolean; readonly code?: number}): void => {
   try {
@@ -983,11 +1061,11 @@ const shutdown = (options?: {readonly exit?: boolean; readonly code?: number}): 
     sensor.debug('system', 'critical', 'system-shutdown')
 
     // reset() already performs the hard metricsState.reset() below - no
-    // need to call it again here. shutdown() only adds the process-exit
-    // step on top of a plain reset().
+    // need to call it again here. shutdown() only adds the opt-in
+    // process-exit step on top of a plain reset().
     reset()
     sensor.debug('System offline!')
-    if (options?.exit !== false && typeof process !== 'undefined' && typeof process.exit === 'function') {
+    if (options?.exit === true && typeof process !== 'undefined' && typeof process.exit === 'function') {
       process.exit(options?.code ?? 0)
     }
   } catch (error) {

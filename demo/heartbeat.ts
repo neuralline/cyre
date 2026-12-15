@@ -1,11 +1,11 @@
 // demo/heartbeat.ts
-import {cyre, log} from '../src/compat/v4'
+import {Cyre, log} from 'cyre'
 
 // Initialize first
-await cyre.init()
+const {cyre, control} = await Cyre.init()
 
 // Create an action with infinite repeat
-cyre.action({
+cyre.channel({
   id: 'heartbeat://',
   type: 'system',
   interval: 1200, // 50 bpm
@@ -32,7 +32,7 @@ cyre.on('heartbeat://', a => {
 })
 
 // lock cyre from further registration
-cyre.lock()
+control.lock()
 // Start the heartbeat
 const result = await cyre.call('heartbeat://', 1)
 

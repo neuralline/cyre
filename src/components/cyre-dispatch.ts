@@ -179,8 +179,10 @@ const followIntraLink = async (
   if (!hop) return response
 
   // A link to a channel that does not exist is a wiring bug: fail loudly
-  // instead of handing the link object back as if it were data.
-  if (!io.get(hop.id)) {
+  // instead of handing the link object back as if it were data. A target
+  // under a held branch (branch.load) is not missing - chainCall goes
+  // through call(), which loads the branch on first need.
+  if (!io.get(hop.id) && !controlState.branchLoaderFor(hop.id)) {
     return linkFailed(
       response,
       action.id,
@@ -189,11 +191,16 @@ const followIntraLink = async (
     )
   }
 
+  // A chain this deep is almost always an accidental cycle (a -> b -> a).
+  // Fail the hop so the cutoff reaches the root caller as ok: false
+  // (error 'max-chain-depth') instead of resolving as a success.
   if (depth >= MAX_CHAIN_DEPTH) {
-    sensor.warn(
-      `IntraLink chain aborted after ${MAX_CHAIN_DEPTH} hops (possible cycle) at "${hop.id}"`
+    return linkFailed(
+      response,
+      action.id,
+      `IntraLink chain aborted after ${MAX_CHAIN_DEPTH} hops (possible cycle) at "${hop.id}"`,
+      'max-chain-depth'
     )
-    return response
   }
 
   const {id: nextId, payload: nextPayload} = hop
@@ -209,7 +216,7 @@ const followIntraLink = async (
 
   const chainResult = await chainCall(nextId, nextPayload, depth + 1)
 
-  return {
+  const linked: CyreResponse = {
     ...response,
     metadata: {
       ...response.metadata,
@@ -217,6 +224,26 @@ const followIntraLink = async (
       chainResult
     }
   }
+
+  // A hop that FAILED fails the whole chain, so the root caller sees it
+  // without digging through metadata.chainResult. The innermost message
+  // and error code travel up unchanged (the hop already logged it), and
+  // failedAt names the channel where it broke. Skipped, throttled and
+  // rejected hops are outcomes, not failures, and leave the root ok.
+  if (chainResult && chainResult.status === 'failed') {
+    return {
+      ...linked,
+      ok: false,
+      status: 'failed',
+      message: chainResult.message,
+      error: chainResult.error ?? 'link-chain-failed',
+      metadata: {
+        ...linked.metadata,
+        failedAt: chainResult.metadata?.failedAt ?? nextId
+      }
+    }
+  }
+  return linked
 }
 
 // Race a handler-execution promise against a timeout, and ALWAYS clear the

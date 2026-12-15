@@ -17,7 +17,7 @@ import {controlState} from '../context/control-state'
 import {scheduleState} from '../context/schedule-state'
 import {sensor} from '../components/sensor'
 import {TimeKeeper} from '../components/cyre-timekeeper'
-import {computeNextOccurrence} from '../components/cyre-calendar'
+import {computeNextOccurrence, validateRecurrence} from '../components/cyre-calendar'
 
 /*
 
@@ -331,6 +331,17 @@ export const schedule = {
         return {
           ok: false,
           message: 'Task ID and at least one trigger are required'
+        }
+      }
+
+      // A bad cron/time/date/timezone fails here, at registration, instead
+      // of silently never firing once armed
+      for (const trigger of config.triggers) {
+        if (!isCalendarTrigger(trigger) && trigger.timezone === undefined) continue
+        const problem = validateRecurrence(trigger)
+        if (problem) {
+          sensor.error(`schedule.task("${config.id}"): ${problem}`)
+          return {ok: false, message: problem}
         }
       }
 

@@ -1,5 +1,6 @@
 {
   "name": "cyre",
+  "description": "Zero-dependency, channel-based reactive event, scheduling, and state management engine for Node, Bun, and the browser.",
   "version": "5.0.1",
   "author": "Cyre Team",
   "repository": {
@@ -12,8 +13,8 @@
   "devDependencies": {
     "@types/bun": "latest",
     "@types/node": "^26.6.12",
-    "@typescript-eslint/eslint-plugin": "^8.75.0",
-    "@typescript-eslint/parser": "^8.75.0",
+    "@typescript-eslint/eslint-plugin": "^8.76.0",
+    "@typescript-eslint/parser": "^8.76.0",
     "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.17.0",
     "ts-node": "^10.9.2",
@@ -57,7 +58,6 @@
   "bugs": {
     "url": "https://github.com/neuralline/cyre/issues"
   },
-  "description": "Neural Line - Reactive event manager with zero dependencies",
   "engines": {
     "node": ">=20.0.0",
     "bun": ">=1.0.0"
@@ -67,17 +67,33 @@
     "README.md",
     "CHANGELOG.md",
     "MIGRATION.md",
+    "llms.txt",
     "LICENSE"
   ],
   "homepage": "https://github.com/neuralline/cyre#readme",
   "keywords": [
-    "reactive",
-    "events",
+    "cyre",
+    "event-emitter",
+    "event-bus",
+    "pubsub",
     "state-management",
-    "functional",
+    "reactive",
+    "scheduler",
+    "cron",
+    "orchestration",
+    "workflow",
+    "state-machine",
+    "throttle",
+    "debounce",
+    "rate-limiter",
+    "circuit-breaker",
+    "queue",
+    "concurrency",
+    "zero-dependencies",
     "typescript",
-    "zero-dependency",
-    "performance"
+    "nodejs",
+    "bun",
+    "browser"
   ],
   "license": "MIT",
   "scripts": {

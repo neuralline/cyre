@@ -1,5 +1,59 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`share: true` channel option.** While an execution is running, further calls join it and resolve with its one
+  result (`metadata.shared: true`) instead of running again. 10 concurrent cache misses now mean one handler run and 10
+  served callers; before, the closest option was `throttle`, which served the first caller and rejected the other 9.
+  Joining callers do not spend a throttle, failures are shared too, and it cannot be combined with `debounce` or
+  `buffer`. Plain channels keep the fast path.
+
+### Fixed
+
+- **`schedule.task()` validates triggers at registration.** An impossible cron (`61 25 * * *`), a wrong field count, a
+  zero step, a reversed range, an invalid `time`/`date`/`days` or an unknown `timezone` used to be accepted and then
+  silently never fire (or fail only when armed). They now return `ok: false` with the reason. Cron fields also accept
+  day and month names (`MON-FRI`, `JAN,JUL`) and `7` for Sunday, as the trigger type's own documentation showed.
+- **`hottest()` no longer ranks idle channels first.** It ranks by `rate`, which is 0 for every channel until the first
+  metrics tick, so its order was arbitrary until then. Ties now fall back to the lifetime count (and the reverse for
+  `by: 'count'`).
+- **A channel whose handler ran and threw is no longer `neverExecuted`.** `count` counts successful executions only, so
+  a crashing channel read as never having run.
+- **The startup message is one line, `Cyre online`,** after the banner. SUCCESS and SYS lines now print with
+  `console.log`; they used to go to `console.error` and show red in browser devtools.
+
+- **A failed `link()` chain now fails the root call.** When any hop further down a chain resolves with
+  `status: 'failed'` (a handler error, a timeout, a missing target), every caller above it resolves with `ok: false` and
+  `status: 'failed'`. The innermost `message` and `error` travel up unchanged, and `metadata.failedAt` names the channel
+  where the chain broke. Skipped, throttled and rejected hops are outcomes, not failures, and leave the root `ok`. A
+  channel's own `retry` does not re-run its handler for a failure further down its chain.
+- **The 10-hop cycle guard reports the cutoff.** A chain that hits it (usually an accidental `a -> b -> a` cycle) now
+  resolves with `ok: false`, `error: 'max-chain-depth'` instead of `ok: true`.
+- **A static `link` to a held branch loads the branch.** `link: 'emergency/isolate-sector'` used to fail with "not a
+  registered channel" until something called into the held branch first. It now loads it on demand, like `call()` does.
+- **Aborted or timed-out calls no longer run when they leave a `concurrency` queue.** A call whose `signal` aborted (or
+  whose `timeout` expired) while it waited for a slot resolves `cancelled` and hands the slot straight back instead of
+  running the handler for nobody. A handler that is already running is still not interrupted.
+- **Blocked channels say they are blocked.** Calling a `block: true` channel used to log a CRITICAL "Call timeout -
+  channel is not responding". It now logs a warning, "Call rejected - channel is blocked (block: true)", and resolves
+  with `status: 'rejected'`, `error: 'blocked'`. Registering one logs a single warning instead of two errors.
+- **`buffer.maxSize` and `strategy: 'ignore'` now work.** Both were accepted at registration but ignored at runtime.
+  `maxSize: n` closes a window as soon as it has collected `n` calls (the batch is sealed at once, so a synchronous burst
+  cannot overfill it, and call `n + 1` starts the next window). `'ignore'` delivers the first payload of the window.
+  An unknown `strategy` or a `maxSize` that is not a whole number of 1 or more is rejected at registration.
+- **`buffer` with `'append'` no longer spreads array payloads.** `call(['a'])` then `call(['b'])` used to deliver
+  `['a', ['b']]`; it now delivers `[['a'], ['b']]`. Appending is also O(1) per call instead of copying the batch.
+- **`distinct()` compares circular and very deep payloads correctly.** Past 8 levels the comparison used to give up
+  and report "changed", so two equal circular payloads both executed. It now continues with a cycle-aware, stack-safe
+  walk. Ordinary payloads stay on the old path and allocate nothing.
+- **The internal shutdown no longer exits by default.** `control.shutdown()` already exited only with
+  `{exit: true}`; the engine function underneath now has the same default, so the two cannot disagree.
+- **`pnpm benchmark` and `pnpm benchmark:speed` run again.** `demo/benchmark.ts` and `demo/speed-test-demo.ts` imported
+  the removed `cyre/compat` and are ported to v5. The other demos that still used the v4 API were removed;
+  they remain in git history.
+
 ## 5.0.0
 
 Breaking release. See `MIGRATION.md`. Design: `docs/v5-rfc.md`.
