@@ -71,10 +71,18 @@ export const CyreChannel = (action: IO): RegistrationResult => {
     if (compilation.block || compilation.errors.length > 0) {
       const errorMessage = compilation.errors.join(', ')
 
-      //log.error(`Channel creation failed for ${action.id}: ${errorMessage}`)
-      sensor.error(action.id, errorMessage, 'compilation-blocked')
-      compilation.errors && sensor.error(compilation.errors)
-      compilation.warnings && sensor.warn(compilation.warnings)
+      // block: true alone is a deliberate kill switch: one warning. Real
+      // compile errors stay errors. (Each used to be logged twice - once
+      // with the id, once as the bare errors array.)
+      const killSwitchOnly =
+        compilation.compiledAction?._isBlocked === true && action.block === true &&
+        compilation.errors.every(e => /blocked/i.test(e))
+      if (killSwitchOnly) {
+        sensor.warn(`${action.id} registered blocked (block: true) - calls will be rejected`)
+      } else {
+        sensor.error(action.id, errorMessage, 'compilation-blocked')
+      }
+      if (compilation.warnings?.length) sensor.warn(compilation.warnings)
 
       // Store blocked action for reference
       if (compilation.compiledAction._isBlocked) {

@@ -114,7 +114,9 @@ export const callWithOptions = (
         timeout
       )
     }
-    core.call(id, payload).then(finish, error =>
+    // () => settled lets a call still waiting in a concurrency queue see
+    // that its caller aborted or timed out, and skip the handler
+    core.call(id, payload, () => settled).then(finish, error =>
       finish({
         ok: false,
         payload: null,

@@ -237,6 +237,34 @@ export const dataDefinitions: Record<string, (value: any) => DataDefResult> = {
         }
       }
 
+      const strategies = ['overwrite', 'append', 'ignore']
+      if (value.strategy !== undefined && !strategies.includes(value.strategy)) {
+        return {
+          ok: false,
+          error: `Buffer strategy must be 'overwrite', 'append' or 'ignore', but received ${describeValue(
+            value.strategy
+          )}`,
+          suggestions: [
+            "'overwrite': the window delivers the latest call's payload",
+            "'append': the window delivers every payload (an array once 2+ calls)",
+            "'ignore': the window delivers the first call's payload"
+          ]
+        }
+      }
+
+      if (
+        value.maxSize !== undefined &&
+        (typeof value.maxSize !== 'number' || !Number.isInteger(value.maxSize) || value.maxSize < 1)
+      ) {
+        return {
+          ok: false,
+          error: `Buffer maxSize must be a whole number of calls (1 or more), but received ${describeValue(
+            value.maxSize
+          )}`,
+          suggestions: ['maxSize closes the window early once it has collected that many calls']
+        }
+      }
+
       return {ok: true, data: value, operator: 'buffer'}
     }
 
@@ -729,6 +757,13 @@ export const dataDefinitions: Record<string, (value: any) => DataDefResult> = {
       }
     }
     return {ok: true, data: {limit: config.limit, queue: config.queue ?? 0}}
+  },
+  share: (value: any): DataDefResult => {
+    if (value === undefined) return {ok: true, data: undefined}
+    if (!isBoolean(value)) {
+      return {ok: false, error: `share must be true or false, but received ${describeValue(value)}`}
+    }
+    return {ok: true, data: value}
   },
   timeout: (value: any): DataDefResult => {
     if (value === undefined) return {ok: true, data: undefined}

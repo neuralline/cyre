@@ -283,6 +283,20 @@ describe('useMetrics', () => {
       expect(dead.count).toBe(0)
       vitals.stop()
     })
+
+    it('a handler that ran and threw is not "never executed"', async () => {
+      cyre.channel({id: 'rows/crashes'})
+      cyre.on('rows/crashes', () => {
+        throw new Error('boom')
+      })
+      const vitals = useMetrics(cyre)
+      await cyre.call('rows/crashes', 1)
+      const crashed = vitals.channels().find(row => row.id === 'rows/crashes')!
+      expect(crashed.count).toBe(0)
+      expect(crashed.errors).toBe(1)
+      expect(crashed.neverExecuted).toBe(false)
+      vitals.stop()
+    })
   })
 
   describe('events', () => {
@@ -410,6 +424,11 @@ describe('metrics analyzers', () => {
   it('hottest ranks by rate or lifetime count', () => {
     expect(hottest(rows, 2).map(r => r.id)).toEqual(['hot', 'warm'])
     expect(hottest(rows, 1, 'count')[0].id).toBe('hot')
+  })
+
+  it('hottest breaks rate ties (no tick sampled yet) by count', () => {
+    const unsampled = [row({id: 'idle'}), row({id: 'busy', count: 20}), row({id: 'some', count: 3})]
+    expect(hottest(unsampled, 3).map(r => r.id)).toEqual(['busy', 'some', 'idle'])
   })
 
   it('slowest ranks by max or last duration', () => {

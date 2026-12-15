@@ -192,7 +192,10 @@ const buildChannelRows = (now: number, elapsedSec: number): ChannelMetricsRow[] 
       errors: channel._errorCount || 0,
       idleMs: Math.max(0, now - (lastExec || createdAt)),
       createdAt,
-      neverExecuted: count === 0,
+      // count is successful executions only (errorProne() reads it that
+      // way), so a channel whose handler ran and threw has count 0 - it
+      // still executed, and used to be reported as never having run
+      neverExecuted: count === 0 && !channel._errorCount,
       blocked: channel._isBlocked || false,
       throttleCount: channel._throttleCount || 0,
       debounceCount: channel._debounceCount || 0,

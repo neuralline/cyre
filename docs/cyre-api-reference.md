@@ -163,8 +163,9 @@ interface ChannelConfig {
   throttle?: number             // ms between executions; excess calls resolve 'throttled'
   debounce?: number             // ms; calls in a window share one result
   maxWait?: number              // with debounce: flush after this long at most
-  buffer?: {window: number; strategy?: 'overwrite' | 'append'}
+  buffer?: {window: number; strategy?: 'overwrite' | 'append' | 'ignore'; maxSize?: number}
   concurrency?: number | {limit: number; queue?: number}  // queue 0 (default) rejects at the limit
+  share?: boolean               // calls during an execution join it and get its result
   priority?: {level: 'critical' | 'high' | 'medium' | 'low' | 'background'}
 
   // data pipeline - runs in the order written
@@ -198,7 +199,9 @@ interface ChannelConfig {
 
 Notes:
 - `retry` re-runs only execution failures (a handler threw or timed out), never a payload the pipe rejected. The response carries `metadata.attempts`.
-- `concurrency` holds a slot from the start of the call until it settles; a queued call reports `metadata.queued: true`. A call still waiting when the channel is forgotten resolves `cancelled`.
+- `concurrency` holds a slot from the start of the call until it settles; a queued call reports `metadata.queued: true`. A call still waiting when the channel is forgotten resolves `cancelled`, and so does one whose `signal` aborted or `timeout` expired while it waited (its handler never runs).
+- `share: true` runs one execution at a time: calls that arrive while it runs join it, resolve with the same response (`metadata.shared: true`), and their own payloads are not run. Use it for idempotent reads under a stampede (cache misses, token refresh). Joining callers do not spend a throttle; failures are shared too. Not allowed with `debounce` or `buffer`, which already give every caller in a window one result.
+- `buffer`: `'overwrite'` (default) delivers the latest payload, `'ignore'` the first, `'append'` all of them (a bare payload for one call, an array for two or more). `maxSize: n` closes the window early once it has `n` calls.
 - `load`: Cyre runs a given function once (concurrent first calls share it). If it throws, the call resolves `failed` and the next call tries again. The call that triggered it is dispatched once, to the handlers that exist when `load()` finishes, so throttle, debounce and pipe are not applied twice. Use it for channels whose handler lives in a module loaded on first use (a panel).
 - `state: true` cannot be combined with `keepPayload: false`.
 
@@ -237,9 +240,9 @@ interface CyreResponse<T = any> {
 | `skipped` | `when` / `distinct` / a custom `SKIP` stopped it, or `repeat: 0` |
 | `throttled` | inside the throttle window |
 | `scheduled` | a `delay` / `interval` timer was armed |
-| `failed` | a handler threw, timed out, every handler failed, the pipe failed, or a loader failed |
-| `rejected` | unknown channel, not initialized, recuperating (non-critical), interceptor, concurrency limit |
-| `cancelled` | its debounce/buffer window was dropped (forget, clear, reset), or the call was aborted |
+| `failed` | a handler threw, timed out, every handler failed, the pipe failed, a loader failed, or a `link()` hop failed (`metadata.failedAt`; a cycle cut off at 10 hops has `error: 'max-chain-depth'`) |
+| `rejected` | unknown channel, a `block: true` channel (`error: 'blocked'`), not initialized, recuperating (non-critical), interceptor, concurrency limit |
+| `cancelled` | its debounce/buffer window was dropped (forget, clear, reset), or the call was aborted or timed out (including while queued) |
 
 ## Chaining: declared `link` and `link()`
 

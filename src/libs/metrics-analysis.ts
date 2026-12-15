@@ -38,17 +38,22 @@ export const findNeverExecuted = (
 
 /**
  * Busiest channels. `by: 'rate'` ranks by executions/sec over the last tick
- * window ("hot right now"), `'count'` by lifetime executions.
+ * window ("hot right now"), `'count'` by lifetime executions. Ties - which
+ * includes every channel before the first tick has sampled a rate - fall
+ * back to the other measure, so a channel with 0 runs never outranks a
+ * busy one.
  */
 export const hottest = (
   rows: ChannelMetricsRow[],
   count = 5,
   by: 'rate' | 'count' = 'rate'
-): ChannelMetricsRow[] =>
-  rows
+): ChannelMetricsRow[] => {
+  const other = by === 'rate' ? 'count' : 'rate'
+  return rows
     .slice()
-    .sort((a, b) => b[by] - a[by])
+    .sort((a, b) => b[by] - a[by] || b[other] - a[other])
     .slice(0, Math.max(0, count))
+}
 
 /**
  * Slowest channels. `'lastMs'` is the most recent execution, `'maxMs'` the

@@ -95,6 +95,10 @@ export interface CyreResponse<T = any> {
       payload?: ActionPayload
     }
     chainResult?: CyreResponse
+    /** the channel where a failed link() chain broke (set on every hop above it) */
+    failedAt?: string
+    /** this caller joined an execution already in flight (share: true) */
+    shared?: boolean
     validationPassed?: boolean
     validationErrors?: string[]
     conditionMet?: boolean
@@ -249,6 +253,12 @@ export interface IO {
   /** v5: at most `limit` executions of this channel at once; extra
    *  calls wait in a queue of up to `queue` (default 0 = reject) */
   concurrency?: number | ConcurrencyConfig
+  /** v5: while an execution is in flight, further calls JOIN it and all
+   *  resolve with its one result (their own payloads are not run). For
+   *  idempotent reads under a stampede: 10 concurrent cache misses run the
+   *  handler once and every caller gets the data. Not with debounce or
+   *  buffer, which already share one result per window. */
+  share?: boolean
   /** v5: per-execution time limit in ms (alias of dispatchTimeout) */
   timeout?: number
   /** v5 held channel: called once, on the first call that finds no
@@ -757,8 +767,13 @@ export interface RequestResponsePair {
 }
 // io buffer
 export interface BufferOptions {
+  /** how long a window stays open (ms), from its first call */
   window: number
+  /** what the window delivers: the latest payload ('overwrite', default),
+   *  every payload ('append': bare for 1 call, an array for 2+), or the
+   *  first payload ('ignore') */
   strategy?: 'overwrite' | 'append' | 'ignore'
+  /** close the window early once it has collected this many calls */
   maxSize?: number
 }
 

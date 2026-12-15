@@ -749,4 +749,144 @@ describe('Cyre v5', () => {
       expect(a.id).toBe('shared-stats')
     })
   })
+
+  describe('link() chain failures', () => {
+    it('a failing hop fails the root call and names where it broke', async () => {
+      cyre.channel([{id: 'chain/root', link: 'chain/boom'}, {id: 'chain/boom'}])
+      cyre.on('chain/root', () => 1)
+      cyre.on('chain/boom', () => {
+        throw new Error('kaboom')
+      })
+      const res = await cyre.call('chain/root')
+      expect(res.ok).toBe(false)
+      expect(res.status).toBe('failed')
+      expect(res.metadata?.failedAt).toBe('chain/boom')
+      expect(res.payload).toBe(1) // the root's own result is kept
+    })
+
+    it('a throttled hop is an outcome, not a failure', async () => {
+      cyre.channel([{id: 'chain/a', link: 'chain/t'}, {id: 'chain/t', throttle: 1000}])
+      cyre.on('chain/a', () => 1)
+      cyre.on('chain/t', () => 2)
+      await cyre.call('chain/a')
+      const second = await cyre.call('chain/a')
+      expect(second.ok).toBe(true)
+      expect(second.metadata?.chainResult?.status).toBe('throttled')
+    })
+
+    it('a link() cycle resolves ok: false with max-chain-depth', async () => {
+      cyre.channel([{id: 'loop/ping', link: 'loop/pong'}, {id: 'loop/pong', link: 'loop/ping'}])
+      cyre.on('loop/ping', (n: number) => n + 1)
+      cyre.on('loop/pong', (n: number) => n + 1)
+      const res = await cyre.call('loop/ping', 0)
+      expect(res.ok).toBe(false)
+      expect(res.error).toBe('max-chain-depth')
+    })
+
+    it("retry does not re-run a channel for a failure further down its chain", async () => {
+      let runs = 0
+      cyre.channel([{id: 'chain/retry', link: 'chain/down', retry: {attempts: 2}}, {id: 'chain/down'}])
+      cyre.on('chain/retry', () => ++runs)
+      cyre.on('chain/down', () => {
+        throw new Error('down')
+      })
+      await cyre.call('chain/retry')
+      expect(runs).toBe(1)
+    })
+
+    it('a static link into a held branch loads the branch', async () => {
+      let loaded = false
+      const held: any = cyre.branch('held', {
+        load: async () => {
+          loaded = true
+          held.channel({id: 'isolate'})
+          held.on('isolate', (p: string) => ({isolated: p}))
+        }
+      } as any)
+      cyre.channel({id: 'grid/surge', link: 'held/isolate'})
+      cyre.on('grid/surge', () => 'south')
+      const res = await cyre.call('grid/surge')
+      expect(loaded).toBe(true)
+      expect(res.ok).toBe(true)
+      expect(res.metadata?.chainResult?.payload).toEqual({isolated: 'south'})
+    })
+  })
+
+  describe('blocked channels and queued cancellation', () => {
+    it('a block: true channel says it is blocked', async () => {
+      cyre.channel({id: 'flag/off', block: true})
+      const res = await cyre.call('flag/off')
+      expect(res.status).toBe('rejected')
+      expect(res.error).toBe('blocked')
+      expect(res.message).toContain('blocked')
+    })
+
+    it('a call aborted while queued never runs its handler', async () => {
+      let started = 0
+      cyre.channel({id: 'q/one', concurrency: {limit: 1, queue: 2}})
+      cyre.on('q/one', async (n: number) => {
+        started++
+        await sleep(30)
+        return n
+      })
+      const abort = new AbortController()
+      const calls = [cyre.call('q/one', 1), cyre.call('q/one', 2, {signal: abort.signal}), cyre.call('q/one', 3)]
+      await sleep(5)
+      abort.abort()
+      const statuses = (await Promise.all(calls)).map(r => r.status)
+      expect(statuses).toEqual(['executed', 'cancelled', 'executed'])
+      expect(started).toBe(2)
+    })
+  })
+
+  describe('share: true', () => {
+    it('concurrent callers join one execution and all get its result', async () => {
+      let hits = 0
+      cyre.channel({id: 'cache/rate', share: true})
+      cyre.on('cache/rate', async () => {
+        hits++
+        await sleep(15)
+        return {usd: 1.27}
+      })
+      const herd = await Promise.all(Array.from({length: 10}, () => cyre.call('cache/rate')))
+      expect(hits).toBe(1)
+      expect(herd.every(r => r.ok && r.payload.usd === 1.27)).toBe(true)
+      expect(herd.filter(r => r.metadata?.shared)).toHaveLength(9)
+      await cyre.call('cache/rate')
+      expect(hits).toBe(2) // runs again once the shared execution settled
+    })
+
+    it('callers that join do not spend the throttle', async () => {
+      let hits = 0
+      cyre.channel({id: 'cache/throttled', share: true, throttle: 200})
+      cyre.on('cache/throttled', async () => {
+        hits++
+        await sleep(10)
+        return 'v'
+      })
+      const herd = await Promise.all(Array.from({length: 5}, () => cyre.call('cache/throttled')))
+      expect(hits).toBe(1)
+      expect(herd.every(r => r.ok)).toBe(true)
+      expect((await cyre.call('cache/throttled')).status).toBe('throttled')
+    })
+
+    it('a failure is shared too', async () => {
+      let runs = 0
+      cyre.channel({id: 'cache/down', share: true})
+      cyre.on('cache/down', async () => {
+        runs++
+        await sleep(5)
+        throw new Error('db down')
+      })
+      const results = await Promise.all([cyre.call('cache/down'), cyre.call('cache/down')])
+      expect(runs).toBe(1)
+      expect(results.map(r => r.status)).toEqual(['failed', 'failed'])
+    })
+
+    it('is rejected with debounce or buffer, and must be a boolean', () => {
+      expect(cyre.channel({id: 'share/debounce', share: true, debounce: 100}).ok).toBe(false)
+      expect(cyre.channel({id: 'share/buffer', share: true, buffer: {window: 50}}).ok).toBe(false)
+      expect(cyre.channel({id: 'share/yes', share: 'yes' as any}).ok).toBe(false)
+    })
+  })
 })

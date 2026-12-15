@@ -164,7 +164,9 @@ export const compileAction = (
 
   // v5 extras: retry/concurrency wrap the execution, so they leave the
   // fast path. timeout is the v5 name of dispatchTimeout.
-  const hasExtras = Boolean(compiledAction.retry || compiledAction.concurrency)
+  const hasExtras = Boolean(
+    compiledAction.retry || compiledAction.concurrency || compiledAction.share
+  )
   if (compiledAction.timeout !== undefined && compiledAction.dispatchTimeout === undefined) {
     compiledAction.dispatchTimeout = compiledAction.timeout
   }
@@ -299,6 +301,12 @@ const validateCrossRules = (
   if (hasBuffer && action.debounce && action.debounce > 0) {
     errors.push(
       'buffer and debounce cannot both be active (debounce runs first and buffer would never collect)'
+    )
+  }
+
+  if (action.share && ((action.debounce ?? 0) > 0 || hasBuffer)) {
+    errors.push(
+      'share cannot be combined with debounce or buffer (every caller in their window already gets the one result)'
     )
   }
 

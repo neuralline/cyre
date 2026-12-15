@@ -95,6 +95,7 @@ export const MSG = {
   CALL_OFFLINE: 'Call unsuccessful - system is currently offline',
   CALL_INVALID_ID: 'Call failed - channel identifier not recognized',
   CALL_NOT_RESPONDING: 'Call timeout - channel is not responding',
+  CALL_BLOCKED: 'Call rejected - channel is blocked (block: true)',
   CALL_NO_SUBSCRIBER: 'Call unsuccessful - no handler found for this channel',
 
   // Dispatch Related - Professional Error Handling

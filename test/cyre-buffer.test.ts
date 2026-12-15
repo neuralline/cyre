@@ -222,20 +222,54 @@ describe('Cyre Buffer Protection', () => {
       })
       cyre.on('sized-buffer', handler)
 
-      // Make more calls than maxSize - all land in the same window and
-      // share the same settle promise
+      // maxSize closes a window early: the 3rd call seals the first batch
+      // on the spot, and calls 4-5 start the next window, which still
+      // closes on its time limit
       const pendings = []
       for (let i = 1; i <= 5; i++) {
         pendings.push(cyre.call('sized-buffer', `item${i}`))
       }
 
-      expect(handler).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(handler).toHaveBeenCalledTimes(1)
+      expect(handler.mock.calls[0][0]).toEqual(['item1', 'item2', 'item3'])
 
       await vi.advanceTimersByTimeAsync(1000)
       const results = await Promise.all(pendings)
 
-      expect(handler).toHaveBeenCalledTimes(1)
+      expect(handler).toHaveBeenCalledTimes(2)
+      expect(handler.mock.calls[1][0]).toEqual(['item4', 'item5'])
       results.forEach(r => expect(r.ok).toBe(true))
+    })
+
+    it("strategy 'ignore' delivers the first payload of the window", async () => {
+      const handler = vi.fn()
+      cyre.channel({id: 'first-wins', buffer: {window: 500, strategy: 'ignore'}})
+      cyre.on('first-wins', handler)
+
+      const pendings = [1, 2, 3].map(n => cyre.call('first-wins', n))
+      await vi.advanceTimersByTimeAsync(500)
+      await Promise.all(pendings)
+
+      expect(handler).toHaveBeenCalledTimes(1)
+      expect(handler.mock.calls[0][0]).toBe(1)
+    })
+
+    it("strategy 'append' keeps array payloads as single items", async () => {
+      const handler = vi.fn()
+      cyre.channel({id: 'array-items', buffer: {window: 500, strategy: 'append'}})
+      cyre.on('array-items', handler)
+
+      const pendings = [cyre.call('array-items', ['a']), cyre.call('array-items', ['b'])]
+      await vi.advanceTimersByTimeAsync(500)
+      await Promise.all(pendings)
+
+      expect(handler.mock.calls[0][0]).toEqual([['a'], ['b']])
+    })
+
+    it('rejects an unknown strategy or an invalid maxSize', () => {
+      expect(cyre.channel({id: 'bad-strategy', buffer: {window: 100, strategy: 'fifo' as any}}).ok).toBe(false)
+      expect(cyre.channel({id: 'bad-max', buffer: {window: 100, maxSize: 0}}).ok).toBe(false)
     })
   })
 

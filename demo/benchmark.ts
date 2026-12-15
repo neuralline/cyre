@@ -18,7 +18,7 @@
 
 */
 
-import {cyre} from '../src/compat/v4'
+import {Cyre, cyre, distinct} from '../src'
 
 interface TestResults {
   testName: string
@@ -114,7 +114,7 @@ async function testProperCyreUsage(): Promise<TestResults> {
   let errors = 0
   let memoryPeak = 0
 
-  cyre.action({id: 'proper-usage-test'})
+  cyre.channel({id: 'proper-usage-test'})
   cyre.on('proper-usage-test', payload => ({
     id: payload?.id ?? 0,
     processed: true,
@@ -171,10 +171,10 @@ async function testProtectionSystems(): Promise<TestResults> {
   let rejected = 0
   let memoryPeak = 0
 
-  cyre.action({
+  cyre.channel({
     id: 'protection-test',
     throttle: 50,
-    detectChanges: true
+    pipe: [distinct()] // v4 detectChanges: true
   })
 
   cyre.on('protection-test', (payload: any) => {
@@ -240,7 +240,7 @@ async function testResilienceAgainstBadUsage(): Promise<TestResults> {
     const actionId = `resilience-test-${i}`
     const errorType = i % 3
 
-    cyre.action({id: actionId, throttle: 50})
+    cyre.channel({id: actionId, throttle: 50})
 
     cyre.on(actionId, (payload: any) => {
       try {
@@ -322,14 +322,14 @@ async function testDispatchLevelCrashContainment(): Promise<TestResults> {
   let crashesPrevented = 0
   let memoryPeak = 0
 
-  cyre.action({id: 'unguarded-throw-test'})
+  cyre.channel({id: 'unguarded-throw-test'})
   cyre.on('unguarded-throw-test', (payload: any) => {
     // No try/catch anywhere in this handler - if Cyre didn't contain this,
     // it would take the whole process down with it.
     return payload.data.map((item: any) => item.value.toUpperCase())
   })
 
-  cyre.action({id: 'health-check'})
+  cyre.channel({id: 'health-check'})
   cyre.on('health-check', () => ({alive: true}))
 
   const start = Date.now()
@@ -449,13 +449,16 @@ function displayResults(results: TestResults[]): void {
 /**
  * Main test runner
  */
+// the privileged handle from Cyre.init() - only it can shut Cyre down
+let control: ReturnType<typeof Cyre.init>['control']
+
 async function runResilienceBenchmark(): Promise<void> {
   console.log('🚀 CYRE RESILIENCE BENCHMARK')
   console.log('============================')
   console.log('Measuring real behavior under bad usage, not just good usage...\n')
 
   try {
-    await cyre.init()
+    control = Cyre.init().control
 
     const results: TestResults[] = []
 
@@ -474,7 +477,7 @@ async function runResilienceBenchmark(): Promise<void> {
   } catch (error) {
     console.error('❌ Test suite failed:', error)
   } finally {
-    cyre.shutdown()
+    await control?.shutdown()
   }
 }
 
