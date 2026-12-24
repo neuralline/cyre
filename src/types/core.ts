@@ -950,6 +950,17 @@ export interface CyrePublic {
 
 export interface CyreBranch extends CyrePublic {
   id: string
+  /** put this branch and its sub-branches to sleep: listeners stop, timers
+   *  pause, calls resolve 'skipped' (state channels store and still succeed) */
+  suspend: () => boolean
+  /** with an id: resume one timer. Without: wake the branch - true when it
+   *  is awake afterwards (control or a parent may still hold it) */
+  resume: {
+    (id: string): boolean
+    (options?: ResumeOptions): boolean
+  }
+  /** this branch, or one above it, is suspended */
+  isSuspended: () => boolean
   path: () => string
   /** remove this branch, its channels and its sub-branches */
   destroy: () => boolean
@@ -986,7 +997,11 @@ export interface CyreControl {
   /** remove any channel, ignoring locks */
   forget: (id: string) => boolean
   pause: (id?: string) => void
-  resume: (id?: string) => void
+  /** put a branch to sleep; the branch cannot lift this itself */
+  suspend: (path: string) => boolean
+  /** a suspended branch's path: lift control's suspend ({force: true} lifts
+   *  the branch's own too). Otherwise resume one timer, or all */
+  resume: (id?: string, options?: ControlResumeOptions) => boolean
   configure: (settings: Record<string, any>) => {ok: boolean; message: string}
   onError: (handler: (event: any) => void) => () => void
   intercept: (hooks: InterceptHooks) => () => void

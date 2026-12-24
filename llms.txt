@@ -4,7 +4,7 @@
 
 - Repository: https://github.com/neuralline/cyre
 - Package: https://www.npmjs.com/package/cyre (`npm install cyre`)
-- Version: 5.1.2
+- Version: 5.2.1
 - License: MIT
 
 CYRE enforces an explicit communication allowlist ("control into chaos"): modules never import each other directly or emit arbitrary unverified events. Every interaction must pass through a pre-registered channel (`cyre.channel()`), giving applications deterministic rate protections, a unified drift-compensated scheduler (`TimeKeeper`), fault-contained dispatch, and runtime registration locking (`cyre.lock()`).
@@ -15,6 +15,7 @@ CYRE enforces an explicit communication allowlist ("control into chaos"): module
 - **Primary Read/Write Pattern:** Use `await cyre.call(id, payload)` to trigger execution, deliver payloads, and await handler responses. Use `cyre.get(id)` primarily inside `.on()` handlers to inspect current/previous state (`{ req, res, prevReq, metadata }`) without re-triggering execution.
 - **Never-Throw Response Contract:** `cyre.call()` never throws for expected rejections; it always resolves to `{ ok: boolean, status: CallStatus, payload: T, message: string, metadata?: object }`.
 - **Two-Handle Separation:** `Cyre.init()` returns `{ cyre, control }`. Pass `cyre` to application modules; keep `control` restricted to the app shell for system-wide `lock()`, `unlock()`, `clear()`, `reset()`, and `shutdown()`.
+- **Suspend:** `cyre.on()` returns `suspend()`/`resume()`. A branch sleeps as a whole with `branch.suspend()`/`resume()` or `control.suspend(path)`: listeners stop, timers pause, calls resolve `skipped` (`state: true` channels store the value and answer `executed`).
 - **Factory vs. Outpost Handlers:** Both use the exact same `cyre.on()` API. By convention, Factory handlers are 1-to-1 domain owners outside the UI layer that compute and return results or `link()` chains; Outpost handlers are 1-to-many local leaves inside UI components/modules that handle local rendering or delivery.
 - **Branch Addressing (`path + id`):** Create isolated namespaces with `useBranch(cyre, { id })` or `cyre.branch(id)`. Keep local channel IDs inside a branch slash-free (e.g., `'meter-ingest'` -> `'north/meter-ingest'`), because any `.call()` target containing `/` is resolved as an absolute global path. Slashes in a plain `id` do NOT auto-create branches.
 - **Mutually Exclusive Rate Guards:** `throttle`, `debounce`, and `buffer` cannot be combined on the same channel. With `buffer: { window, strategy: 'overwrite' | 'append' | 'ignore', maxSize? }`, the window delivers the latest, every, or the first payload; with `'append'`, 2+ calls deliver an array while 1 call delivers a bare payload (check `Array.isArray(batch)`). `maxSize` closes a window early once it has that many calls.

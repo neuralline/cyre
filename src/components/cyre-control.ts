@@ -2,6 +2,7 @@
 // v5 bootstrap (Cyre.init) and the control handle
 
 import type {
+  ControlResumeOptions,
   CyreControl,
   IO,
   InitResult,
@@ -16,7 +17,8 @@ import {core} from '../app'
 import {controlState} from '../context/control-state'
 import {metricsState} from '../context/metrics-state'
 import {sensorState} from '../context/sensor-state'
-import {io} from '../context/state'
+import {io, suspension} from '../context/state'
+import {resumeBranch, suspendBranch} from './cyre-suspend'
 import {cyre} from './cyre-node'
 import {listListeners} from './cyre-on'
 import {LogLevel, sensor, setLogLevel} from './sensor'
@@ -34,12 +36,14 @@ import {LogLevel, sensor, setLogLevel} from './sensor'
         down, pause everything or change settings.
       - listeners() finds any on() listener to suspend, resume or
         unsubscribe it; a listener cannot lift control's suspend.
+      - suspend(path) puts a whole branch to sleep; only control.resume(path)
+        lifts it.
       - shutdown() retires the handle: control from an earlier generation
         answers every call with ok: false.
 
 */
 
-export const VERSION = '5.1.2'
+export const VERSION = '5.2.1'
 
 const inert = (method: string): RegisterResult => ({
   ok: false,
@@ -135,8 +139,13 @@ const createControl = (generation: number): CyreControl => {
     pause: (id?: string) => {
       if (live()) core.pause(id)
     },
-    resume: (id?: string) => {
-      if (live()) core.resume(id)
+    suspend: (path: string) => live() && suspendBranch(path, 'control'),
+    resume: (id?: string, options?: ControlResumeOptions) => {
+      if (!live()) return false
+      // a suspended branch's path wakes the branch; anything else is a timer
+      if (id && suspension.flags(id)) return resumeBranch(id, 'control', options)
+      core.resume(id)
+      return true
     },
     configure: (settings: Record<string, any>) => {
       if (!live()) return inert('configure')

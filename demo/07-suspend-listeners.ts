@@ -11,13 +11,15 @@ import {Cyre, LogLevel} from 'cyre'
         sub.suspend() / sub.resume()   a listener manages itself
         control.listeners(id?, name?)  the app shell manages any listener
         sub.unsubscribe()              the listener is gone for good
+        branch.suspend() / resume()    a whole branch sleeps and wakes
 
-      The story, in four acts:
+      The story, in five acts:
 
         1. HIDDEN PANEL  a panel suspends itself, then comes back with the latest value
         2. LOAD SHEDDING control mutes every chart by name; each side keeps its own flag
         3. LOCKED        on() is refused, suspend and resume still work
         4. ORDER         a resumed listener is back in its old place in the line
+        5. BRANCH        a whole page sleeps: listeners, timers, sub-branches
 
       Run: pnpm tsx demo/07-suspend-listeners.ts
 
@@ -154,6 +156,40 @@ async function main() {
   say('charge.unsubscribe() is for good')
   charge.unsubscribe?.()
   check('nothing to resume', charge.resume?.(), false)
+
+  // =========================================================================
+  act('5. BRANCH: a whole page goes to sleep')
+  // =========================================================================
+  const page = cyre.branch('reports')
+  if (!page) throw new Error('branch refused')
+  page.channel([
+    {id: 'total', state: true},
+    {id: 'clock', interval: 20, repeat: true}
+  ])
+  page.on('total', (n: number) => void heard.push(`total:${n}`))
+  let ticks = 0
+  page.on('clock', () => void ticks++)
+  await page.call('clock')
+  await new Promise(resolve => setTimeout(resolve, 60))
+
+  say('the user leaves the page: page.suspend()')
+  page.suspend()
+  const asleepAt = ticks
+  check('a state channel stores, nobody hears', await send('reports/total', 9), {status: 'executed', heard: []})
+  await new Promise(resolve => setTimeout(resolve, 60))
+  check('its timer stands still', ticks === asleepAt, true)
+
+  say('the user returns: page.resume({latest: true})')
+  heard = []
+  page.resume({latest: true})
+  await new Promise(resolve => setTimeout(resolve, 60))
+  check('it catches up', heard, ['total:9'])
+  check('and the timer runs again', ticks > asleepAt, true)
+
+  say('control.suspend("reports") - the page cannot wake itself')
+  control.suspend('reports')
+  check('page.resume()', page.resume(), false)
+  check('control.resume("reports")', control.resume('reports'), true)
 
   await control.shutdown()
   console.log(`\n${surprises === 0 ? '🎯 all checks passed' : `❌ ${surprises} unexpected`}`)

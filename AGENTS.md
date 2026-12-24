@@ -1,6 +1,6 @@
 # AGENTS.md — Contributor & AI Agent Guide for CYRE (`cyre`)
 
-This repository contains **CYRE v5.0.0**, a zero-dependency, channel-based reactive event, scheduling, and state management engine for Node.js (>= 20), Bun (>= 1.0), and modern browsers.
+This repository contains **CYRE v5.2.1**, a zero-dependency, channel-based reactive event, scheduling, and state management engine for Node.js (>= 20), Bun (>= 1.0), and modern browsers.
 
 ## Build, Test & Verification Commands
 

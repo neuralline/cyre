@@ -2,7 +2,7 @@
 
 > Neural Line - Reactive Event Manager
 > C.Y.R.E ~/`SAYER`/
-> Version 5.1.2 · [GitHub](https://github.com/neuralline/cyre) · [npm](https://www.npmjs.com/package/cyre) · upgrading from v4? See [MIGRATION.md](MIGRATION.md)
+> Version 5.2.1 · [GitHub](https://github.com/neuralline/cyre) · [npm](https://www.npmjs.com/package/cyre) · upgrading from v4? See [MIGRATION.md](MIGRATION.md)
 
 **Introducing control into chaos: a zero-dependency, channel-based reactive event and state manager for Node, Bun, and the browser.**
 
@@ -111,6 +111,25 @@ control.listeners(undefined, 'chart').forEach(l => l.resume())   // every channe
 - **Names** are optional and may repeat. Each registration also has a unique `id` (`order/placed#4`), which changes between runs.
 - **Unsubscribe what will not return.** A suspended listener keeps its handler, and whatever it references, in memory.
 
+### Suspend a whole branch
+
+```ts
+const dashboard = cyre.branch('dashboard')
+
+dashboard.suspend()                 // listeners, timers and sub-branches sleep
+dashboard.resume()                  // wake it
+dashboard.resume({latest: true})    // and deliver current values of state channels
+
+control.suspend('dashboard')        // only control can lift this one
+control.resume('dashboard')         // {force: true} also lifts the branch's own
+```
+
+- Listeners and channels added while it is suspended start asleep too.
+- Calls resolve `skipped` without an error. A `state: true` channel still stores the value and answers `executed`. The `pipe` still runs.
+- Timers pause. A timer you paused yourself stays paused after the wake.
+- Listeners keep their own suspend flags; a listener handle's `suspended` reports only those.
+- `resume(id)` still resumes a single timer. Scheduled tasks and cloud sources are not paused; calls they make into the branch are skipped.
+
 ## Functional useCyre & Branches
 
 - **Typed Functional Wrapper (useCyre):** useCyre(node, { id, ... }) wraps channel, on, and call into a single typed, framework-agnostic object that abstracts away the root cyre instance. Passing an existing channel id extends that channel with typed .call() and .on() methods without duplicating it.
@@ -151,8 +170,8 @@ Instead of stitching together half a dozen single-purpose packages with glue cod
 ## API Overview
 
 - **Entry (`cyre`):** `Cyre.init()`, `cyre`, `link()`, `isLink()`, `useCyre()`, `useBranch()`, `useLog()`, `log`, `LogLevel`, pipe operators (`required`, `schema`, `when`, `select`, `map`, `distinct`, `tap`, `SKIP`, `FAIL`)
-- **Node methods (`cyre.*`):** `channel()`, `on()`, `call()`, `get()`, `has()`, `value()`, `history()`, `forget()`, `branch()`, `lock()`, `isLocked()`, `pause()`, `resume()`, `metrics()`
-- **Shell control (`control.*`):** `lock()`, `unlock()`, `clear()`, `reset()`, `shutdown()`, `pause()`, `resume()`, `configure()`, `onError()`, `intercept()`, `listeners()`, `metrics()`, `logLevel()`
+- **Node methods (`cyre.*`):** `channel()`, `on()`, `call()`, `get()`, `has()`, `value()`, `history()`, `forget()`, `branch()`, `lock()`, `isLocked()`, `pause()`, `resume()`, `metrics()`; branches add `suspend()`, `isSuspended()`, `destroy()`
+- **Shell control (`control.*`):** `lock()`, `unlock()`, `clear()`, `reset()`, `shutdown()`, `pause()`, `resume()`, `configure()`, `onError()`, `intercept()`, `listeners()`, `suspend()`, `metrics()`, `logLevel()`
 - **Subpath modules:** `cyre/schedule`, `cyre/orchestration`, `cyre/metrics`, `cyre/schema`, `cyre/cloud`
 
 Full method-by-method docs: [API Reference](https://github.com/neuralline/cyre/blob/HEAD/docs/cyre-api-reference.md) · [Usage Guide](https://github.com/neuralline/cyre/blob/HEAD/docs/CYRE-USAGE-GUIDE.md) · [Core Logic & Lifecycle](https://github.com/neuralline/cyre/blob/HEAD/docs/CYRE-LOGIC.md)

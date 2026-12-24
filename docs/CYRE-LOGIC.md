@@ -113,6 +113,10 @@ Then:
 - A listener has two suspend flags, its own and control's, and is active when neither is set. `subscribers.set()` derives the active handlers, so dispatch reads no flag.
 - Only `control.unlock()` undoes a lock. `control.reset()` clears every lock.
 
+## Branch suspend
+
+`branch.suspend()` and `control.suspend(path)` set one of two flags on the node in `context/state.ts`. A channel under a flagged node gets no active handlers from `subscribers.set()`, so dispatch needs no extra check, and its timer is paused. Wake resumes only the timers the suspend paused.
+
 ## Held work
 
 | Held | Trigger | Then |

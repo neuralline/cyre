@@ -1,6 +1,7 @@
 // src/components/cyre-call.ts - Fixed infinite repeats handling
 
 import {useDispatch} from './cyre-dispatch'
+import {holdIfSuspended} from './cyre-suspend'
 import {TimeKeeper} from './cyre-timekeeper'
 import {sensor} from '../components/sensor'
 import type {IO, ActionPayload, CyreResponse} from '../types/core'
@@ -118,6 +119,9 @@ export async function processCall(
           status: 'failed'
         }
       }
+
+      // armed inside a suspended branch: paused until it wakes
+      holdIfSuspended(channelId)
 
       return {
         ok: true,

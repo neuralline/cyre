@@ -13,11 +13,13 @@ import type {
   IO,
   ListenerOptions,
   LockOptions,
-  RegisterResult
+  RegisterResult,
+  ResumeOptions
 } from '../types/core'
 import {core} from '../app'
 import {controlState} from '../context/control-state'
-import {io, stores} from '../context/state'
+import {io, stores, suspension} from '../context/state'
+import {resumeBranch, suspendBranch} from './cyre-suspend'
 import {sensor} from './sensor'
 
 /*
@@ -339,12 +341,22 @@ export const createBranch = (
         controlState.unlockNode(entry.path)
         controlState.forgetBranchLoader(entry.path)
       })
+    suspension.forgetNode(path)
     return true
   }
+
+  // resume(id) still resumes one timer; without an id it wakes the branch
+  const resume = (target?: string | ResumeOptions): boolean =>
+    typeof target === 'string'
+      ? node.resume(target)
+      : resumeBranch(path, 'self', {latest: target?.latest})
 
   return Object.freeze({
     ...node,
     id,
+    suspend: () => suspendBranch(path, 'self'),
+    resume,
+    isSuspended: () => suspension.isNodeSuspended(path),
     destroy,
     load: () => controlState.loadBranch(path),
     isLoaded: () => !controlState.hasBranchLoader(path)
