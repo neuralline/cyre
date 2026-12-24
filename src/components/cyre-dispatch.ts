@@ -12,7 +12,7 @@ import {
 import {MSG} from '../config/cyre-config'
 import {sensor} from '../components/sensor'
 import payloadState from '../context/payload-state'
-import {getHandlers} from './cyre-on'
+import {getHandlers, hasListeners} from './cyre-on'
 import {controlState} from '../context/control-state'
 
 /*
@@ -361,8 +361,13 @@ export const useDispatch = async (
     // v5 held channel: nobody is listening yet and the channel names a
     // loader (e.g. a panel created on first open). Run it once - it
     // registers the handlers - then dispatch THIS call to them. No second
-    // call, so throttle/debounce/pipe are not applied twice.
-    if (handlers.length === 0 && typeof action.load === 'function') {
+    // call, so throttle/debounce/pipe are not applied twice. Suspended
+    // listeners are still registered: they do not trigger the loader.
+    if (
+      handlers.length === 0 &&
+      typeof action.load === 'function' &&
+      !hasListeners(action.id)
+    ) {
       const loaded = await controlState.runLoader(action.load)
       if (!loaded.ok) {
         const message = `Loading handlers for ${action.id} failed: ${loaded.error}`
@@ -386,6 +391,17 @@ export const useDispatch = async (
       }
       payloadState.setRes(action.id, stateResponse, correlationId)
       return stateResponse
+    }
+
+    // Everyone on the channel is suspended: a deliberate state, not a
+    // missing subscriber - no error is logged and retry leaves it alone
+    if (handlers.length === 0 && hasListeners(action.id)) {
+      return {
+        ok: false,
+        payload: null,
+        message: `Skipped: every listener on ${action.id} is suspended`,
+        status: 'skipped'
+      }
     }
 
     if (handlers.length === 0) {

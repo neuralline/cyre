@@ -3,8 +3,10 @@
 
 import type {
   CyreControl,
+  IO,
   InitResult,
   InterceptHooks,
+  ListenerHandle,
   LockOptions,
   RegisterResult,
   ShutdownOptions
@@ -16,6 +18,7 @@ import {metricsState} from '../context/metrics-state'
 import {sensorState} from '../context/sensor-state'
 import {io} from '../context/state'
 import {cyre} from './cyre-node'
+import {listListeners} from './cyre-on'
 import {LogLevel, sensor, setLogLevel} from './sensor'
 
 /*
@@ -29,12 +32,14 @@ import {LogLevel, sensor, setLogLevel} from './sensor'
         are ignored (a library cannot take over the app's Cyre).
       - `control` is the only handle that can unlock, clear, reset, shut
         down, pause everything or change settings.
+      - listeners() finds any on() listener to suspend, resume or
+        unsubscribe it; a listener cannot lift control's suspend.
       - shutdown() retires the handle: control from an earlier generation
         answers every call with ok: false.
 
 */
 
-export const VERSION = '5.0.0'
+export const VERSION = '5.1.2'
 
 const inert = (method: string): RegisterResult => ({
   ok: false,
@@ -75,6 +80,14 @@ const createControl = (generation: number): CyreControl => {
     return {ok: true, cleared: core.clearPayloads(id, options)}
   }
 
+  const update = (id: string, patch: Partial<IO>): RegisterResult => {
+    if (!live()) return inert('update')
+    return core.updateChannel(id, patch)
+  }
+
+  const listeners = (id?: string, name?: string): ListenerHandle[] =>
+    live() ? listListeners(id, name, live) : []
+
   const reset = () => {
     if (!live()) return {ok: false, removed: 0}
     const removed = io.getAll().length
@@ -114,6 +127,8 @@ const createControl = (generation: number): CyreControl => {
     lock,
     unlock,
     clear,
+    update,
+    listeners,
     reset,
     shutdown,
     forget: (id: string) => (live() ? core.forget(id) : false),

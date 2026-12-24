@@ -6,7 +6,7 @@
     Reactive event manager
     C.Y.R.E ~/`SAYER`/
     Q0.0U0.0A0.0N0.0T0.0U0.0M0 - I0.0N0.0C0.0E0.0P0.0T0.0I0.0O0.0N0.0S0
-    Version 5.0.0 2026 - owned instance (Cyre.init), control plane, pipe operators
+    Version 5.1.2 2026 - owned instance (Cyre.init), control plane, pipe operators
 
     Branch System Features:
     - createBranch(parent) for isolated namespaces
@@ -24,6 +24,7 @@ CYRE TODO:
 [x]  .on one to many. multiple subscribers per channel in parallel, sequential, race, waterfall and none[don't execute]
 []   Single .on subscriber to multi .action channels 
 [x]  Buffer operator
+[x]  suspend / resume / unsubscribe .on listeners, by handle or control.listeners(id, name)
 []  payload full {req, res} support 
 []  detect change
 []   Add queue option to .action. if true .call to that channel will be queued until .on subscriber registered
@@ -169,6 +170,7 @@ export type {
   CallStatus,
   ChannelConfig,
   ConcurrencyConfig,
+  ControlResumeOptions,
   CyreBranch,
   CyreControl,
   CyrePublic,
@@ -177,9 +179,12 @@ export type {
   InitResult,
   InterceptHooks,
   LinkTarget,
+  ListenerHandle,
+  ListenerOptions,
   LockOptions,
   Operator,
   RegisterResult,
+  ResumeOptions,
   RetryConfig,
   ShutdownOptions,
   SubscriptionResponse

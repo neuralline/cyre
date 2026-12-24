@@ -2,7 +2,8 @@
 // Bun build configuration for Cyre library
 
 import {build} from 'bun'
-import {statSync} from 'fs'
+import {existsSync, readdirSync, readFileSync, statSync, writeFileSync} from 'fs'
+import {dirname, join} from 'path'
 
 /*
 
@@ -12,7 +13,7 @@ import {statSync} from 'fs'
       - v5: core entry + subpath entries (schedule, orchestration,
         metrics, schema, cloud, compat) sharing one engine chunk
       - ESM and CJS outputs
-      - Type declarations
+      - Type declarations, resolvable by Node's ESM rules (nodenext)
       - Bundle analysis
       - Performance optimized
       - CJS: one bundle, per-entry re-export files
@@ -99,6 +100,35 @@ const buildCJS = async () => {
   console.log('✅ CJS (node) build complete')
 }
 
+// tsc keeps relative imports as written ('./types/core'). The package is
+// "type": "module", so under moduleResolution nodenext those do not resolve
+// and consumers silently get `any`: point each one at its .js file.
+const addTypeExtensions = (dir: string): void => {
+  for (const entry of readdirSync(dir, {withFileTypes: true})) {
+    const file = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      addTypeExtensions(file)
+      continue
+    }
+    if (!file.endsWith('.d.ts')) continue
+
+    const source = readFileSync(file, 'utf8')
+    const fixed = source.replace(
+      /(\bfrom\s+|\bimport\()(['"])(\.{1,2}\/[^'"]*)\2/g,
+      (match, lead, quote, target) => {
+        const base = join(dirname(file), target)
+        const suffix = existsSync(`${base}.d.ts`)
+          ? '.js'
+          : existsSync(join(base, 'index.d.ts'))
+            ? '/index.js'
+            : ''
+        return suffix ? `${lead}${quote}${target}${suffix}${quote}` : match
+      }
+    )
+    if (fixed !== source) writeFileSync(file, fixed)
+  }
+}
+
 const buildTypes = async () => {
   console.log('🔨 Building types...')
 
@@ -115,6 +145,8 @@ const buildTypes = async () => {
     process.exit(1)
   }
 
+  addTypeExtensions(distDir)
+
   console.log('✅ Types generated')
 }
 
@@ -122,7 +154,6 @@ const analyzeBundles = async () => {
   console.log('📊 Analyzing bundles...')
 
   try {
-    const {readdirSync} = await import('fs')
     const chunkDir = `${distDir}/chunks`
     const chunks = readdirSync(chunkDir).filter(f => f.endsWith('.js'))
     const sizeOf = (file: string) => statSync(file).size

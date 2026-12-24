@@ -84,6 +84,28 @@ describe('useCloud', () => {
   })
 
   describe('hook shape', () => {
+    it('on() takes a listener name and returns a suspendable handle', async () => {
+      const cloud = useCloud<number>(cyre, {
+        id: 'shape/listeners',
+        state: true,
+        autoStart: false,
+        source: poll({every: 60_000, fetch: () => 1})
+      })
+      const seen: number[] = []
+      const sub = cloud.on(n => seen.push(n), {name: 'orders-panel'})
+      expect(sub.id).toMatch(/^shape\/listeners#\d+$/)
+      expect(
+        control.listeners(cloud.id, 'orders-panel').map(l => l.id)
+      ).toEqual([sub.id])
+
+      sub.suspend!()
+      await cloud.call(1)
+      expect(seen).toEqual([])
+      sub.resume!({latest: true})
+      expect(seen).toEqual([1])
+      cloud.forget()
+    })
+
     it('exposes the useCyre verbs plus source controls', () => {
       const cloud = useCloud(cyre, {
         id: 'shape',

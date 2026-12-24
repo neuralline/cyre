@@ -109,7 +109,8 @@ Then:
 - A lock applies to one node; `deep: true` extends it to the node's existing sub-branches. A child created before its parent locked keeps its own state.
 - Creating a branch is a registration on its parent; destroying one needs both the branch and its parent unlocked.
 - Locks are checked only at registration; `call()` never reads them.
-- `unsubscribe()` always works. The same function cannot be subscribed twice to one channel.
+- `unsubscribe()`, `suspend()` and `resume()` always work. The same function cannot be subscribed twice to one channel, suspended or not.
+- A listener has two suspend flags, its own and control's, and is active when neither is set. `subscribers.set()` derives the active handlers, so dispatch reads no flag.
 - Only `control.unlock()` undoes a lock. `control.reset()` clears every lock.
 
 ## Held work

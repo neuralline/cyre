@@ -5,6 +5,7 @@ import type {
   BranchStore,
   IO,
   ISubscriber,
+  ListenerRecord,
   StateActionMetrics,
   Timer
 } from '../types/core'
@@ -151,14 +152,32 @@ export const io = Object.freeze({
   }
 })
 
-// Keep existing subscribers and timeline exports (unchanged)
+// Listener ids are numbered for the life of the process: neither clear() nor
+// shutdown() restarts the count, so a handle kept from before can never
+// match a listener registered later.
+let listenerCount = 0
+
+const isActive = (listener: ListenerRecord): boolean =>
+  !listener.selfSuspended && !listener.controlSuspended
+
+/**
+ * .on() listeners by channel id. set() derives `handlers` (the active ones)
+ * from `listeners` into a NEW array: suspending costs one rebuild, dispatch
+ * costs nothing, and a dispatch already running keeps the list it started with.
+ */
 export const subscribers = {
-  set: (subscriber: ISubscriber): void => {
-    if (!subscriber?.id || !Array.isArray(subscriber.handlers)) {
+  set: (subscriber: Pick<ISubscriber, 'id' | 'listeners'>): void => {
+    if (!subscriber?.id || !Array.isArray(subscriber.listeners)) {
       throw new Error('Invalid subscriber format')
     }
-    subscriberStore.set(subscriber.id, subscriber)
+    const {id, listeners} = subscriber
+    subscriberStore.set(id, {
+      id,
+      listeners,
+      handlers: listeners.filter(isActive).map(listener => listener.handler)
+    })
   },
+  nextListenerId: (id: StateKey): string => `${id}#${++listenerCount}`,
   get: (id: StateKey): ISubscriber | undefined => subscriberStore.get(id),
   forget: (id: StateKey): boolean => subscriberStore.forget(id),
   clear: (): void => subscriberStore.clear(),

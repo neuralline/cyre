@@ -2,13 +2,13 @@
 
 > Neural Line - Reactive Event Manager
 > C.Y.R.E ~/`SAYER`/
-> Version 5.0.1 · [GitHub](https://github.com/neuralline/cyre) · [npm](https://www.npmjs.com/package/cyre) · upgrading from v4? See [MIGRATION.md](MIGRATION.md)
+> Version 5.1.2 · [GitHub](https://github.com/neuralline/cyre) · [npm](https://www.npmjs.com/package/cyre) · upgrading from v4? See [MIGRATION.md](MIGRATION.md)
 
 **Introducing control into chaos: a zero-dependency, channel-based reactive event and state manager for Node, Bun, and the browser.**
 
 In a CYRE application, components and services never import each other directly or fire arbitrary events into the void. Every message must pass through an explicitly registered channel—giving your app a strict communication allowlist, built-in timing and protection guards, and complete runtime visibility with zero unauthorized or unexpected connections.
 
-**Contents:** [Quick Start](#quick-start) · [Core Philosophy](#core-philosophy) · [TimeKeeper Heartbeat](#timekeeper-heartbeat) · [Protections & Pipeline](#protections--pipeline) · [Factory & Outpost Pattern](#factory--outpost-pattern) · [Functional `useCyre` & Branches](#functional-usecyre--branches) · [Security Locks](#security-locks) · [Monitoring & Metrics](#monitoring--metrics) · [API Overview](#api-overview)
+**Contents:** [Quick Start](#quick-start) · [Core Philosophy](#core-philosophy) · [TimeKeeper Heartbeat](#timekeeper-heartbeat) · [Protections & Pipeline](#protections--pipeline) · [Factory & Outpost Pattern](#factory--outpost-pattern) · [Suspend & Resume Listeners](#suspend--resume-listeners) · [Functional `useCyre` & Branches](#functional-usecyre--branches) · [Security Locks](#security-locks) · [Monitoring & Metrics](#monitoring--metrics) · [API Overview](#api-overview)
 
 ---
 
@@ -44,7 +44,7 @@ Every other module imports the shared instance directly: `import {cyre} from 'cy
 ## Core Philosophy
 
 - **Explicit Allowlist (cyre.channel):** Channels must be registered before use. Typos, phantom events, and rogue modules cannot secretly wire new routes at runtime.
-- **Preferred Registration Order:** Always register channels with cyre.channel() first, then attach listeners with cyre.on(). Calling a registered channel before its listener joins logs a warning and holds the job in a backlog until the listener attaches. Calling cyre.on() before cyre.channel() does not create a channel—it sits as an orphanedHandler until that channel is registered.
+- **Preferred Registration Order:** Always register channels with cyre.channel() first, then attach listeners with cyre.on(). Calling a registered channel before any listener joins resolves `status: 'failed'` and logs an error; the call is not queued (a `state: true` channel stores the value instead, and a `load` option can register the listener on first call). Calling cyre.on() before cyre.channel() does not create a channel—it sits as an orphanedHandler until that channel is registered.
 - **Request-Response Over await cyre.call():** .call() is the primary way to trigger work, deliver payloads, and await return values. Use cyre.get(id) primarily inside .on() handlers to inspect current or previous state ({ req, res, prevReq, metadata }) without re-triggering execution.
 - **Never-Throw Contract:** cyre.call() always resolves to a predictable { ok, status, payload, message, metadata } object—treating throttled calls, validation failures, and handler errors as structured data rather than uncaught exceptions.
 - **Two-Handle Separation (cyre vs. control):** Cyre.init() returns cyre (passed across your app to register, subscribe, and call) and control (kept strictly in your app shell for system-wide locking, resets, pauses, and shutdown).
@@ -85,6 +85,31 @@ At the runtime level, both Factory and Outpost handlers are standard cyre.on() l
 
 - **Factory Handlers (1-to-1 Domain Owners):** Standard cyre.on() listeners kept outside the UI layer (e.g., src/handlers/). They own business logic, validation, and state transitions, returning a response or chaining via link() to a broadcast channel.
 - **Outpost Handlers (1-to-Many Local Leaves):** Standard cyre.on() listeners inside UI components or local modules. They react to incoming broadcasts and deliver updates locally (DOM updates, re-renders, toasts, storage) without owning business rules.
+
+## Suspend & Resume Listeners
+
+A listener that is only quiet for a while (a closed panel, an off-screen chart, a muted logger) can be suspended instead of unsubscribed. It keeps its registration and its place in `sequential` and `waterfall` channels, and can come back even under a strict lock, where `on()` is refused.
+
+```typescript
+const panel = cyre.on('cart/updated', renderPanel, {name: 'panel'})
+
+panel.suspend()                 // stop delivery, stay registered
+panel.resume()                  // deliver again
+panel.resume({latest: true})    // state: true channels: also run once with the current value
+panel.unsubscribe()             // gone for good
+```
+
+The app shell manages any listener through `control`, by channel id, by name, or both:
+
+```typescript
+control.listeners('order/placed', 'chart').forEach(l => l.suspend())
+control.listeners(undefined, 'chart').forEach(l => l.resume())   // every channel
+```
+
+- **Two independent flags.** A listener is active only when neither it nor control has it suspended. Control's `resume()` leaves a self-suspended listener asleep unless you pass `{force: true}`. A listener's own `resume()` clears its flag, but returns `false` and stays quiet while control holds it.
+- **Nothing is replayed.** Calls made while suspended are not queued. With every listener suspended, an event channel resolves `status: 'skipped'` without logging an error.
+- **Names** are optional and may repeat. Each registration also has a unique `id` (`order/placed#4`), which changes between runs.
+- **Unsubscribe what will not return.** A suspended listener keeps its handler, and whatever it references, in memory.
 
 ## Functional useCyre & Branches
 
@@ -127,12 +152,12 @@ Instead of stitching together half a dozen single-purpose packages with glue cod
 
 - **Entry (`cyre`):** `Cyre.init()`, `cyre`, `link()`, `isLink()`, `useCyre()`, `useBranch()`, `useLog()`, `log`, `LogLevel`, pipe operators (`required`, `schema`, `when`, `select`, `map`, `distinct`, `tap`, `SKIP`, `FAIL`)
 - **Node methods (`cyre.*`):** `channel()`, `on()`, `call()`, `get()`, `has()`, `value()`, `history()`, `forget()`, `branch()`, `lock()`, `isLocked()`, `pause()`, `resume()`, `metrics()`
-- **Shell control (`control.*`):** `lock()`, `unlock()`, `clear()`, `reset()`, `shutdown()`, `pause()`, `resume()`, `configure()`, `onError()`, `intercept()`, `metrics()`, `logLevel()`
+- **Shell control (`control.*`):** `lock()`, `unlock()`, `clear()`, `reset()`, `shutdown()`, `pause()`, `resume()`, `configure()`, `onError()`, `intercept()`, `listeners()`, `metrics()`, `logLevel()`
 - **Subpath modules:** `cyre/schedule`, `cyre/orchestration`, `cyre/metrics`, `cyre/schema`, `cyre/cloud`
 
 Full method-by-method docs: [API Reference](https://github.com/neuralline/cyre/blob/HEAD/docs/cyre-api-reference.md) · [Usage Guide](https://github.com/neuralline/cyre/blob/HEAD/docs/CYRE-USAGE-GUIDE.md) · [Core Logic & Lifecycle](https://github.com/neuralline/cyre/blob/HEAD/docs/CYRE-LOGIC.md)
 
-Runnable onboarding demos: [01 Hello Cyre](https://github.com/neuralline/cyre/blob/HEAD/demo/01-hello-cyre.ts) · [02 Protections & Pipe](https://github.com/neuralline/cyre/blob/HEAD/demo/02-protections-and-pipe.ts) · [03 Factory, Outpost & Branches](https://github.com/neuralline/cyre/blob/HEAD/demo/03-factory-outpost-branches.ts) · [04 TimeKeeper, Schedule & Orchestration](https://github.com/neuralline/cyre/blob/HEAD/demo/04-timekeeper-schedule-orchestration.ts)
+Runnable onboarding demos: [01 Hello Cyre](https://github.com/neuralline/cyre/blob/HEAD/demo/01-hello-cyre.ts) · [02 Protections & Pipe](https://github.com/neuralline/cyre/blob/HEAD/demo/02-protections-and-pipe.ts) · [03 Factory, Outpost & Branches](https://github.com/neuralline/cyre/blob/HEAD/demo/03-factory-outpost-branches.ts) · [04 TimeKeeper, Schedule & Orchestration](https://github.com/neuralline/cyre/blob/HEAD/demo/04-timekeeper-schedule-orchestration.ts) · [05 Live & Locked](https://github.com/neuralline/cyre/blob/HEAD/demo/05-lock-and-control.ts) · [06 Conditional Subscriptions](https://github.com/neuralline/cyre/blob/HEAD/demo/06-conditional-subscriptions.ts) · [07 Suspend & Resume](https://github.com/neuralline/cyre/blob/HEAD/demo/07-suspend-listeners.ts)
 
 ## License
 

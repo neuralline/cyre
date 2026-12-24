@@ -118,9 +118,59 @@ export interface CyreResponse<T = any> {
 export type EventHandler = (...args: any[]) => any
 export type MiddlewareFunction = (...args: any[]) => any
 
+/** One cyre.on() registration, as kept in the subscriber store */
+export interface ListenerRecord {
+  /** `<channel id>#<n>` - unique, never reused while the process runs */
+  id: string
+  /** optional role name; several listeners may share one */
+  name?: string
+  handler: EventHandler
+  /** suspended through the handle on() returned */
+  selfSuspended: boolean
+  /** suspended through control.listeners() */
+  controlSuspended: boolean
+}
+
 export interface ISubscriber {
   id: string
+  /** every registration, suspended ones included, in on() order */
+  listeners: ListenerRecord[]
+  /** handlers of the active listeners only - derived by subscribers.set(),
+   *  so dispatch never checks a suspended flag */
   handlers: EventHandler[]
+}
+
+/** Options for on() */
+export interface ListenerOptions {
+  /** role name control.listeners(id, name) finds this listener by; does
+   *  not have to be unique */
+  name?: string
+}
+
+export interface ResumeOptions {
+  /** state: true channels: run the listener once with the current value
+   *  if this resume made it active again */
+  latest?: boolean
+}
+
+export interface ControlResumeOptions extends ResumeOptions {
+  /** also lift the listener's own suspend() */
+  force?: boolean
+}
+
+/** One listener as control sees it. The fields are a snapshot, the
+ *  methods act on the live registration */
+export interface ListenerHandle {
+  readonly id: string
+  readonly channel: string
+  readonly name?: string
+  readonly suspended: boolean
+  readonly suspendedBy?: 'self' | 'control' | 'both'
+  /** stop delivery; the listener cannot lift this itself */
+  suspend: () => boolean
+  /** lift control's suspend; true when the listener is active again */
+  resume: (options?: ControlResumeOptions) => boolean
+  unsubscribe: () => boolean
 }
 
 export interface IMiddleware {
@@ -131,7 +181,15 @@ export interface IMiddleware {
 export interface SubscriptionResponse {
   ok: boolean
   message: string
+  /** the listener's id, `<channel id>#<n>` */
+  id?: string
   unsubscribe?: () => boolean
+  /** stop delivery but keep the registration and its place in the order.
+   *  Works under any lock. false once unsubscribed */
+  suspend?: () => boolean
+  /** true when the listener is active again; false while control keeps it
+   *  suspended, or once unsubscribed */
+  resume?: (options?: ResumeOptions) => boolean
   metadata?: {
     handlerCount?: number
     executionOperator?: ExecutionOperator
@@ -861,7 +919,11 @@ export interface BranchOptions {
 export interface CyrePublic {
   /** register (or update) one or more channels on this node */
   channel: (config: ChannelConfig | ChannelConfig[]) => RegisterResult
-  on: (id: string, handler: EventHandler) => SubscriptionResponse
+  on: (
+    id: string,
+    handler: EventHandler,
+    options?: ListenerOptions
+  ) => SubscriptionResponse
   call: <T = any>(
     id: string,
     payload?: ActionPayload,
@@ -910,6 +972,14 @@ export interface CyreControl {
   /** reset payloads to their defaults (one channel, or all). Open
    *  debounce/buffer windows are cancelled unless {keepWindows: true} */
   clear: (id?: string, options?: {keepWindows?: boolean}) => {ok: boolean; cleared: number}
+  /** change a channel's talents in place (add, adjust, or remove with
+   *  undefined). Ignores locks; id and path cannot change. Open
+   *  debounce/buffer windows are cancelled when their settings change, and
+   *  a running timer restarts when interval, repeat or delay change */
+  update: (id: string, patch: Partial<IO>) => RegisterResult
+  /** the on() listeners of one channel (full id), optionally by name, or
+   *  of every channel: suspend, resume or unsubscribe them. Ignores locks */
+  listeners: (id?: string, name?: string) => ListenerHandle[]
   /** remove every channel, handler, branch, timer and lock */
   reset: () => {ok: boolean; removed: number}
   shutdown: (options?: ShutdownOptions) => Promise<{ok: boolean}>

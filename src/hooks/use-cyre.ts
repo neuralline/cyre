@@ -6,7 +6,9 @@ import type {
   ActionPayload,
   CallOptions,
   CyreResponse,
-  EventHandler
+  EventHandler,
+  ListenerOptions,
+  SubscriptionResponse
 } from '../types/core'
 import {core as cyre} from '../app'
 import {callWithOptions} from '../components/cyre-node'
@@ -70,12 +72,9 @@ export interface CyreHook<TPayload = ActionPayload, TResponse = TPayload> {
   ) => Promise<CyreResponse<TResponse>>
   /** Set up handler for the channel */
   on: (
-    handler: (payload: TPayload) => TResponse | Promise<TResponse>
-  ) => {
-    ok: boolean
-    message: string
-    unsubscribe?: () => boolean
-  }
+    handler: (payload: TPayload) => TResponse | Promise<TResponse>,
+    options?: ListenerOptions
+  ) => SubscriptionResponse
 
   /** The channel's registered config (io store) */
   config: () => IO | undefined
@@ -227,13 +226,16 @@ export const useCyre = <TPayload = ActionPayload, TResponse = TPayload>(
       }
     },
 
-    on: (handler: (payload: TPayload) => TResponse | Promise<TResponse>) => {
+    on: (
+      handler: (payload: TPayload) => TResponse | Promise<TResponse>,
+      options?: ListenerOptions
+    ) => {
       if (!createChannel()) {
         return {ok: false, message: 'Cannot subscribe - channel not created'}
       }
       try {
         // the engine applies the node's lock (soft lock keeps on() open)
-        const result = cyre.on(channelId, handler as EventHandler)
+        const result = cyre.on(channelId, handler as EventHandler, options)
         if (result.ok) {
           sensor.debug(
             `useCyre subscription created: ${channelId}`,
@@ -296,7 +298,7 @@ export const useCyre = <TPayload = ActionPayload, TResponse = TPayload>(
       isBranch,
       depth: path ? path.split('/').filter(Boolean).length : 0,
       created: isCreated(),
-      subscribed: (subscribers.get(channelId)?.handlers.length || 0) > 0
+      subscribed: subscribers.get(channelId) !== undefined
     })
   }
 }

@@ -52,9 +52,27 @@ cyre.channel([{id: 'project/load'}, {id: 'project/save', priority: {level: 'crit
 
 Returns `{ok, message, payload}` (`payload` is the compiled channel, or the per-item results for an array). Refused when the node is locked, when the config uses a v4 field (`schema`, `required`, `condition`, `selector`, `transform`, `detectChanges`, `dispatchTimeout`, `path` - the message names the replacement), or when protections conflict (throttle + debounce, buffer + throttle, buffer + debounce).
 
-### `on(id, handler)`
+### `on(id, handler, options?)`
 
-Subscribe a handler. Returns `{ok, message, unsubscribe}`; `unsubscribe()` removes only that handler and always works, even after a lock. The same function cannot be subscribed twice to one channel. Allowed on a soft-locked node; refused by a strict lock or `control.lock()`.
+Subscribe a handler. Returns `{ok, message, id, unsubscribe, suspend, resume}`; `unsubscribe()` removes only that handler and always works, even after a lock. The same function cannot be subscribed twice to one channel. Allowed on a soft-locked node; refused by a strict lock or `control.lock()`.
+
+```typescript
+const sub = cyre.on('cart/updated', render, {name: 'header-badge'})
+sub.suspend()                // stop delivery, stay registered
+sub.resume()                 // deliver again, same place in the order
+sub.resume({latest: true})   // state: true channels: also run once with the current value
+```
+
+| | Use it when |
+|---|---|
+| `suspend()` / `resume()` | the listener is coming back (a hidden panel, a muted logger). Works under any lock |
+| `unsubscribe()` | its owner is gone. A suspended listener keeps its handler in memory |
+
+- `options.name` is a role `control.listeners(id, name)` finds the listener by. Names may repeat. `id` (`cart/updated#3`) is unique but changes between runs, so do not hard-code it.
+- A suspend applies from the next dispatch; a run already started finishes. Missed calls are not replayed.
+- With every listener suspended, a call resolves `ok: false`, `status: 'skipped'` and logs no error. A `state: true` channel still stores the value and answers `ok: true`.
+- `resume()` returns `false` while control keeps the listener suspended.
+- The execution strategy follows the **active** listeners, as with `unsubscribe()`: with one left, `collectResults: 'all'` resolves with that handler's bare result, not an array.
 
 ### `call(id, payload?, options?)`
 
@@ -141,6 +159,7 @@ Returned once, by the first `Cyre.init()`. Keep it in the app shell.
 | `reset()` | remove every channel, handler, branch, timer, lock and held loader; settings and the engine stay. Returns `{ok, removed}` |
 | `shutdown({exit?, code?})` | stop Cyre: everything `reset()` does, plus breathing and the timer engine. Ends the Node process only with `exit: true`. Retires this control handle |
 | `forget(id)` | remove any channel, ignoring locks |
+| `listeners(id?, name?)` | the `on()` listeners of one channel (full id), or of all: `{id, channel, name, suspended, suspendedBy, suspend(), resume(), unsubscribe()}`. Ignores locks. `suspended`/`suspendedBy` are a snapshot. A listener cannot lift control's suspend; control's `resume()` leaves a listener that suspended itself asleep unless `{force: true}` |
 | `pause(id?)` / `resume(id?)` | a timer, schedule task, orchestration or cloud source by id - or, with no id, every user timer (the breathing timer keeps running) |
 | `configure(settings)` | merge new breathing/timing settings at runtime |
 | `onError(fn)` | receive every ERROR/CRITICAL event (handlers, timers, dispatch); returns an unsubscribe function |

@@ -4,14 +4,14 @@
 
 - Repository: https://github.com/neuralline/cyre
 - Package: https://www.npmjs.com/package/cyre (`npm install cyre`)
-- Version: 5.0.1
+- Version: 5.1.2
 - License: MIT
 
 CYRE enforces an explicit communication allowlist ("control into chaos"): modules never import each other directly or emit arbitrary unverified events. Every interaction must pass through a pre-registered channel (`cyre.channel()`), giving applications deterministic rate protections, a unified drift-compensated scheduler (`TimeKeeper`), fault-contained dispatch, and runtime registration locking (`cyre.lock()`).
 
 ## Core Mental Model & Rules
 
-- **Explicit Allowlist Order:** Always register channels with `cyre.channel()` first, then attach listeners with `cyre.on()`. Calling `cyre.on()` before `cyre.channel()` does NOT create a channel (it registers an `orphanedHandler`). Calling a registered channel before a listener attaches logs a warning and queues the job in a backlog until a listener joins.
+- **Explicit Allowlist Order:** Always register channels with `cyre.channel()` first, then attach listeners with `cyre.on()`. Calling `cyre.on()` before `cyre.channel()` does NOT create a channel (it registers an `orphanedHandler`). Calling a registered channel before any listener attaches resolves `status: 'failed'` and logs an error; the call is not queued (a `state: true` channel stores the value instead, and a `load` option can register the listener on first call).
 - **Primary Read/Write Pattern:** Use `await cyre.call(id, payload)` to trigger execution, deliver payloads, and await handler responses. Use `cyre.get(id)` primarily inside `.on()` handlers to inspect current/previous state (`{ req, res, prevReq, metadata }`) without re-triggering execution.
 - **Never-Throw Response Contract:** `cyre.call()` never throws for expected rejections; it always resolves to `{ ok: boolean, status: CallStatus, payload: T, message: string, metadata?: object }`.
 - **Two-Handle Separation:** `Cyre.init()` returns `{ cyre, control }`. Pass `cyre` to application modules; keep `control` restricted to the app shell for system-wide `lock()`, `unlock()`, `clear()`, `reset()`, and `shutdown()`.

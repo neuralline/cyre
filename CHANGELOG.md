@@ -4,6 +4,12 @@
 
 ### Added
 
+- **`useCloud().on()` takes `{name}`** and is typed to return the full listener handle, like `useCyre`.
+- **Suspend and resume listeners.** `on()` now returns `suspend()`, `resume({latest?})` and `id` next to
+  `unsubscribe()`, and takes `{name}`. A suspended listener keeps its registration and its place in `sequential` and
+  `waterfall` channels, and can come back under a strict lock. `control.listeners(id?, name?)` finds listeners to
+  suspend, resume or unsubscribe. A call whose listeners are all suspended resolves `skipped` without an error. Dispatch
+  cost is unchanged. System metrics add `stores.suspendedHandlers`.
 - **`share: true` channel option.** While an execution is running, further calls join it and resolve with its one
   result (`metadata.shared: true`) instead of running again. 10 concurrent cache misses now mean one handler run and 10
   served callers; before, the closest option was `throttle`, which served the first caller and rejected the other 9.
@@ -12,6 +18,10 @@
 
 ### Fixed
 
+- **Types work under `moduleResolution: nodenext`.** The published `.d.ts` files imported each other without extensions, so consumers got unresolved imports and `any`. The build now adds them.
+- **`Cyre.version` reports the published version.** It was still `5.0.0`; a test now compares it with `package.json`.
+- **An old `unsubscribe()` no longer removes a later subscription of the same function.** It matched by function; it is
+  now bound to its own registration.
 - **`schedule.task()` validates triggers at registration.** An impossible cron (`61 25 * * *`), a wrong field count, a
   zero step, a reversed range, an invalid `time`/`date`/`days` or an unknown `timezone` used to be accepted and then
   silently never fire (or fail only when armed). They now return `ok: false` with the reason. Cron fields also accept

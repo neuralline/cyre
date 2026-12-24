@@ -5,6 +5,7 @@ import type {
   ActionPayload,
   CyreResponse,
   EventHandler,
+  ListenerOptions,
   SubscriptionResponse
 } from './types/core'
 import type {CyreUserConfig} from './types/system'
@@ -16,7 +17,7 @@ import {metricsState, updateBreathingFromMetrics} from './context/metrics-state'
 import {sensor} from './components/sensor'
 import {bufferState} from './context/buffer-state'
 import {pendingState} from './context/pending-state'
-import {CyreChannel} from './components/cyre-channel'
+import {CyreChannel, updateChannelConfig} from './components/cyre-channel'
 import {processCall} from './components/cyre-call'
 import {pathEngine} from './schema/path-engine'
 
@@ -126,7 +127,11 @@ export interface CyreCore {
     userConfig?: CyreUserConfig
   ) => {ok: boolean; payload: number | null; message: string}
   action: (config: IO | IO[]) => {ok: boolean; message: string; payload?: any}
-  on: (id: string, handler: EventHandler) => SubscriptionResponse
+  on: (
+    id: string,
+    handler: EventHandler,
+    options?: ListenerOptions
+  ) => SubscriptionResponse
   call: (
     id: string,
     payload?: ActionPayload,
@@ -138,6 +143,12 @@ export interface CyreCore {
   /** v5 control.clear(): reset payloads, cancel open debounce/buffer
    *  windows and throttle windows; channels and handlers stay */
   clearPayloads: (id?: string, options?: {keepWindows?: boolean}) => number
+  /** v5 control.update(): change a channel's talents in place, ignoring
+   *  locks; open debounce/buffer windows are cancelled when they change */
+  updateChannel: (
+    id: string,
+    patch: Partial<IO>
+  ) => {ok: boolean; message: string; payload?: any}
   /** remove every channel, handler, timer and branch; keeps init + config */
   clear: () => void
   /** clear() plus metrics state back to defaults (uninitialised) */
@@ -1048,6 +1059,76 @@ const clearPayloads = (id?: string, options?: {keepWindows?: boolean}): number =
   return targets.length
 }
 
+// fields whose change invalidates an open debounce/buffer window
+const WINDOW_FIELDS = ['debounce', 'maxWait', 'buffer', 'block']
+// fields whose change invalidates operator memory (distinct(), detectChanges)
+const OPERATOR_FIELDS = ['pipe', 'schema', 'condition', 'selector', 'transform', 'detectChanges']
+
+// fields a live timer copies when it is armed
+const SCHEDULE_FIELDS = ['interval', 'repeat', 'delay'] as const
+
+/**
+ * A running timer holds its own copy of interval/repeat/delay, so a change
+ * to any of them replaces it. The new timer keeps the callback (and so the
+ * payload) and the paused state, and counts repeats from zero. delay is
+ * applied again only if it changed or the old timer had not fired yet.
+ */
+const rearmSchedule = (before: IO, after: IO): void => {
+  const timer = timeline.get(after.id)
+  if (!timer) return
+  if (SCHEDULE_FIELDS.every(field => before[field] === after[field])) return
+
+  if (!after._hasScheduling || after.repeat === 0) {
+    TimeKeeper.forget(after.id)
+    return
+  }
+
+  const delay =
+    before.delay !== after.delay || !timer.hasExecutedOnce
+      ? after.delay
+      : undefined
+  TimeKeeper.keep(
+    after.interval || 0,
+    async () => timer.callback(),
+    after.repeat || 1,
+    after.id,
+    delay
+  )
+  if (timer.status === 'paused') TimeKeeper.pause(after.id)
+}
+
+/**
+ * v5 control.update(id, patch): change a channel's talents in place. Not
+ * gated by locks - a lock freezes the shape of the graph, not how an
+ * existing channel behaves. Handlers, payload and counters stay; open
+ * debounce/buffer windows are cancelled only when their own settings change.
+ */
+const updateChannel = (
+  id: string,
+  patch: Partial<IO>
+): {ok: boolean; message: string; payload?: any} => {
+  try {
+    const before = io.get(id)
+    const result = updateChannelConfig(id, patch)
+    if (!result.ok) return {ok: false, message: result.message}
+    if (before) rearmSchedule(before, io.get(id) as IO)
+
+    const keys = Object.keys(patch)
+    if (keys.some(key => WINDOW_FIELDS.includes(key))) {
+      cancelWindows(id, `Call cancelled - channel ${id} was reconfigured before its window settled`)
+      io.touch(id, {_debounceStart: undefined})
+    }
+    if (keys.includes('throttle')) io.touch(id, {_throttleReservedAt: undefined})
+    if (keys.some(key => OPERATOR_FIELDS.includes(key))) operatorState.forgetChannel(id)
+
+    return {ok: true, message: result.message, payload: io.get(id)}
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error)
+    sensor.error('system', `Channel update failed: ${errorMessage}`, 'app/update')
+    return {ok: false, message: `Channel update failed: ${errorMessage}`}
+  }
+}
+
 /**
  * Engine shutdown behind control.shutdown(): reset(), and exit the host
  * process (Node) only when asked with {exit: true}. A library should not end
@@ -1215,6 +1296,7 @@ export const core: CyreCore = Object.freeze({
   forget,
   resetPayload,
   clearPayloads,
+  updateChannel,
   clear,
   reset,
   rearm,

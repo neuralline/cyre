@@ -11,6 +11,7 @@ import type {
   CyreResponse,
   EventHandler,
   IO,
+  ListenerOptions,
   LockOptions,
   RegisterResult
 } from '../types/core'
@@ -178,9 +179,9 @@ export const createNode = (path: string): CyrePublic & {path: () => string} => {
     return one(config)
   }
 
-  const on = (id: string, handler: EventHandler) => {
+  const on = (id: string, handler: EventHandler, options?: ListenerOptions) => {
     if (!id) return {ok: false, message: 'Channel id is required'}
-    return core.on(globalId(path, id, false), handler)
+    return core.on(globalId(path, id, false), handler, options)
   }
 
   const forget = (id: string): boolean => {
