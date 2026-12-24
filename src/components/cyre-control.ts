@@ -3,6 +3,7 @@
 
 import type {
   CyreControl,
+  IO,
   InitResult,
   InterceptHooks,
   LockOptions,
@@ -75,6 +76,11 @@ const createControl = (generation: number): CyreControl => {
     return {ok: true, cleared: core.clearPayloads(id, options)}
   }
 
+  const update = (id: string, patch: Partial<IO>): RegisterResult => {
+    if (!live()) return inert('update')
+    return core.updateChannel(id, patch)
+  }
+
   const reset = () => {
     if (!live()) return {ok: false, removed: 0}
     const removed = io.getAll().length
@@ -114,6 +120,7 @@ const createControl = (generation: number): CyreControl => {
     lock,
     unlock,
     clear,
+    update,
     reset,
     shutdown,
     forget: (id: string) => (live() ? core.forget(id) : false),

@@ -132,7 +132,7 @@ Instead of stitching together half a dozen single-purpose packages with glue cod
 
 Full method-by-method docs: [API Reference](https://github.com/neuralline/cyre/blob/HEAD/docs/cyre-api-reference.md) · [Usage Guide](https://github.com/neuralline/cyre/blob/HEAD/docs/CYRE-USAGE-GUIDE.md) · [Core Logic & Lifecycle](https://github.com/neuralline/cyre/blob/HEAD/docs/CYRE-LOGIC.md)
 
-Runnable onboarding demos: [01 Hello Cyre](https://github.com/neuralline/cyre/blob/HEAD/demo/01-hello-cyre.ts) · [02 Protections & Pipe](https://github.com/neuralline/cyre/blob/HEAD/demo/02-protections-and-pipe.ts) · [03 Factory, Outpost & Branches](https://github.com/neuralline/cyre/blob/HEAD/demo/03-factory-outpost-branches.ts) · [04 TimeKeeper, Schedule & Orchestration](https://github.com/neuralline/cyre/blob/HEAD/demo/04-timekeeper-schedule-orchestration.ts)
+Runnable onboarding demos: [01 Hello Cyre](https://github.com/neuralline/cyre/blob/HEAD/demo/01-hello-cyre.ts) · [02 Protections & Pipe](https://github.com/neuralline/cyre/blob/HEAD/demo/02-protections-and-pipe.ts) · [03 Factory, Outpost & Branches](https://github.com/neuralline/cyre/blob/HEAD/demo/03-factory-outpost-branches.ts) · [04 TimeKeeper, Schedule & Orchestration](https://github.com/neuralline/cyre/blob/HEAD/demo/04-timekeeper-schedule-orchestration.ts) · [05 Live & Locked](https://github.com/neuralline/cyre/blob/HEAD/demo/05-lock-and-control.ts) · [06 Conditional Subscriptions](https://github.com/neuralline/cyre/blob/HEAD/demo/06-conditional-subscriptions.ts)
 
 ## License
 

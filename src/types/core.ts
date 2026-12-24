@@ -910,6 +910,10 @@ export interface CyreControl {
   /** reset payloads to their defaults (one channel, or all). Open
    *  debounce/buffer windows are cancelled unless {keepWindows: true} */
   clear: (id?: string, options?: {keepWindows?: boolean}) => {ok: boolean; cleared: number}
+  /** change a channel's talents in place (add, adjust, or remove with
+   *  undefined). Ignores locks; id and path cannot change. Open
+   *  debounce/buffer windows are cancelled when their settings change */
+  update: (id: string, patch: Partial<IO>) => RegisterResult
   /** remove every channel, handler, branch, timer and lock */
   reset: () => {ok: boolean; removed: number}
   shutdown: (options?: ShutdownOptions) => Promise<{ok: boolean}>

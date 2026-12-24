@@ -1,7 +1,7 @@
 {
   "name": "cyre",
   "description": "Zero-dependency, channel-based reactive event, scheduling, and state management engine for Node, Bun, and the browser.",
-  "version": "5.0.1",
+  "version": "5.0.2",
   "author": "Cyre Team",
   "repository": {
     "type": "git",
@@ -112,7 +112,9 @@
     "dev": "tsx scripts/cyre-server.ts",
     "prepublishOnly": "pnpm test && pnpm run build",
     "release": "npm publish --access public --registry https://registry.npmjs.org/",
-    "migrate:v5": "tsx scripts/migrate-v5.ts"
+    "migrate:v5": "tsx scripts/migrate-v5.ts",
+    "demo:lock": "tsx demo/05-lock-and-control.ts",
+    "demo:conditional": "tsx demo/06-conditional-subscriptions.ts"
   },
   "sideEffects": [
     "./dist/schedule.js",

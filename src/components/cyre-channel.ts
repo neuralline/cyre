@@ -236,3 +236,118 @@ export const CyreChannel = (action: IO): RegistrationResult => {
     }
   }
 }
+
+/*
+
+      C.H.A.N.N.E.L - U.P.D.A.T.E
+
+      control.update(id, patch): change a channel's talents in place.
+      - merges the patch over the channel's own config (undefined removes a
+        field) and recompiles; handlers, payload and counters stay
+      - id and path are not patchable: moving a channel rewires the graph
+      - not gated by locks (control only) - a lock freezes the shape of the
+        graph, not how an existing channel behaves
+      - a rejected patch leaves the channel exactly as it was
+
+*/
+
+const IMMUTABLE_FIELDS = ['id', 'path'] as const
+
+// runtime figures the compiled record carries - they survive a recompile
+const CARRIED_RUNTIME_FIELDS = [
+  '_timeOfCreation',
+  '_timestamp',
+  '_lastExecTime',
+  '_executionDuration',
+  '_executionCount',
+  '_errorCount',
+  '_throttleCount',
+  '_debounceCount',
+  '_bufferCount',
+  '_branchId'
+] as const
+
+export const updateChannelConfig = (
+  id: string,
+  patch: Partial<IO>
+): RegistrationResult => {
+  const startTime = performance.now()
+  const existing = io.get(id)
+
+  if (!existing) {
+    return {ok: false, message: `Channel update failed: no channel "${id}"`}
+  }
+  if (!patch || typeof patch !== 'object') {
+    return {ok: false, message: 'Channel update failed: patch must be an object'}
+  }
+
+  const locked = IMMUTABLE_FIELDS.filter(
+    key => key in patch && (patch as any)[key] !== (existing as any)[key]
+  )
+  if (locked.length > 0) {
+    return {
+      ok: false,
+      message: `Channel update failed: ${locked.join(', ')} cannot be changed - forget the channel and register it again`
+    }
+  }
+
+  // the channel's own config: the stored record without compiled/runtime fields
+  const merged: Record<string, any> = {}
+  for (const [key, value] of Object.entries(existing)) {
+    if (key[0] !== '_') merged[key] = value
+  }
+  // compile mirrors timeout into dispatchTimeout; drop the mirror so a new
+  // (or removed) timeout takes effect
+  if (merged.timeout !== undefined && merged.dispatchTimeout === merged.timeout) {
+    delete merged.dispatchTimeout
+  }
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete merged[key]
+    else merged[key] = value
+  }
+
+  const compilation = compileAction(merged as IO)
+  const killSwitchOnly =
+    compilation.compiledAction?._isBlocked === true &&
+    merged.block === true &&
+    compilation.errors.every(e => /blocked/i.test(e))
+
+  if ((compilation.block || compilation.errors.length > 0) && !killSwitchOnly) {
+    const errorMessage = compilation.errors.join(', ')
+    sensor.error(id, errorMessage, 'channel-update-rejected')
+    return {
+      ok: false,
+      message: `Channel update failed: ${errorMessage}`,
+      errors: compilation.errors,
+      warnings: compilation.warnings,
+      compilationTime: performance.now() - startTime
+    }
+  }
+
+  const carried: Partial<IO> = {}
+  for (const key of CARRIED_RUNTIME_FIELDS) {
+    if ((existing as any)[key] !== undefined) (carried as any)[key] = (existing as any)[key]
+  }
+
+  const updated = {...compilation.compiledAction, ...carried} as IO
+  io.set(updated)
+  // the handlers' execution strategy is derived data on the record
+  optimizeActionIfExists(id)
+
+  if (killSwitchOnly) {
+    sensor.warn(`${id} updated to blocked (block: true) - calls will be rejected`)
+  }
+
+  return {
+    ok: true,
+    message: killSwitchOnly
+      ? 'Channel updated (blocked)'
+      : updated._hasFastPath
+        ? 'Channel updated - fast path (optimized)'
+        : 'Channel updated',
+    payload: updated,
+    warnings: compilation.warnings,
+    compilationTime: performance.now() - startTime,
+    hasFastPath: updated._hasFastPath
+  }
+}

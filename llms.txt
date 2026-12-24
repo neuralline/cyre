@@ -4,7 +4,7 @@
 
 - Repository: https://github.com/neuralline/cyre
 - Package: https://www.npmjs.com/package/cyre (`npm install cyre`)
-- Version: 5.0.1
+- Version: 5.0.2
 - License: MIT
 
 CYRE enforces an explicit communication allowlist ("control into chaos"): modules never import each other directly or emit arbitrary unverified events. Every interaction must pass through a pre-registered channel (`cyre.channel()`), giving applications deterministic rate protections, a unified drift-compensated scheduler (`TimeKeeper`), fault-contained dispatch, and runtime registration locking (`cyre.lock()`).

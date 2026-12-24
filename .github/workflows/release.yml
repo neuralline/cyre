@@ -1,3 +1,4 @@
+# .github/workflows/release.yml
 name: Release Cyre
 
 on:
@@ -5,28 +6,46 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
 jobs:
-  build:
+  release:
     runs-on: ubuntu-latest
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Check tag matches package.json
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json ($version)"
+            exit 1
+          fi
 
       - name: Setup PNPM
         uses: pnpm/action-setup@v4
         with:
           version: 10
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          registry-url: 'https://npm.pkg.github.com'
-          scope: '@neuralline'
+          registry-url: 'https://registry.npmjs.org'
           cache: 'pnpm'
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run lint
 
       - name: Run tests
         run: pnpm test
@@ -34,21 +53,20 @@ jobs:
       - name: Build package
         run: pnpm run build
 
+      # Runs only when the NPM_TOKEN repository secret is set.
+      # Skips a version that is already on npm (e.g. published by hand).
+      - name: Publish to npm
+        if: env.NODE_AUTH_TOKEN != ''
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if npm view "cyre@$version" version >/dev/null 2>&1; then
+            echo "cyre@$version is already on npm, skipping publish"
+          else
+            pnpm publish --access public --no-git-checks
+          fi
+
       - name: Create GitHub Release
-        id: create_release
         uses: softprops/action-gh-release@v2
         with:
           name: Release ${{ github.ref_name }}
-          draft: false
-          prerelease: false
           generate_release_notes: true
-          files: |
-            dist/umd/cyre.js
-            dist/umd/cyre.min.js
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Publish to GitHub Packages
-        run: pnpm publish --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -235,6 +235,113 @@ describe('Cyre v5', () => {
     })
   })
 
+  describe('control.update', () => {
+    it('adds, adjusts and removes a talent in place', async () => {
+      cyre.channel({id: 'upd/search', payload: 'seed'})
+      cyre.on('upd/search', (q: string) => q)
+
+      expect(control.update('upd/search', {debounce: 40}).ok).toBe(true)
+      const pending = cyre.call('upd/search', 'a')
+      expect((await pending).status).toBe('executed')
+
+      expect(control.update('upd/search', {debounce: 10}).ok).toBe(true)
+      expect((await cyre.call('upd/search', 'b')).payload).toBe('b')
+
+      expect(control.update('upd/search', {debounce: undefined}).ok).toBe(true)
+      const res = await cyre.call('upd/search', 'c')
+      expect(res.status).toBe('executed')
+      expect(res.payload).toBe('c')
+    })
+
+    it('works on a locked node without unlocking it', async () => {
+      cyre.channel({id: 'upd/locked'})
+      cyre.on('upd/locked', (n: number) => n)
+      control.lock()
+
+      // the public handle is frozen out, control is not
+      expect(cyre.channel({id: 'upd/locked', throttle: 1000}).ok).toBe(false)
+      expect(control.update('upd/locked', {throttle: 1000}).ok).toBe(true)
+      expect(cyre.channel({id: 'upd/new'}).ok).toBe(false)
+
+      expect((await cyre.call('upd/locked', 1)).status).toBe('executed')
+      expect((await cyre.call('upd/locked', 2)).status).not.toBe('executed')
+    })
+
+    it('keeps handlers and the stored payload', async () => {
+      cyre.channel({id: 'upd/keep', payload: 0})
+      cyre.on('upd/keep', (n: number) => n * 2)
+      await cyre.call('upd/keep', 5)
+
+      control.update('upd/keep', {throttle: 1})
+      expect(cyre.value('upd/keep')).toBe(5)
+      await sleep(5)
+      expect((await cyre.call('upd/keep', 4)).payload).toBe(8)
+      control.clear('upd/keep')
+      expect(cyre.value('upd/keep')).toBe(0)
+    })
+
+    it('cancels an open debounce window only when debounce settings change', async () => {
+      cyre.channel({id: 'upd/window', debounce: 80})
+      cyre.on('upd/window', (v: string) => v)
+
+      const kept = cyre.call('upd/window', 'x')
+      control.update('upd/window', {description: 'unrelated change'})
+      expect((await kept).status).toBe('executed')
+
+      const dropped = cyre.call('upd/window', 'y')
+      control.update('upd/window', {debounce: 20})
+      expect((await dropped).status).toBe('cancelled')
+    })
+
+    it('can block and unblock a channel', async () => {
+      cyre.channel({id: 'upd/kill'})
+      cyre.on('upd/kill', () => 'ran')
+
+      expect(control.update('upd/kill', {block: true}).ok).toBe(true)
+      expect((await cyre.call('upd/kill')).ok).toBe(false)
+
+      expect(control.update('upd/kill', {block: undefined}).ok).toBe(true)
+      expect((await cyre.call('upd/kill')).status).toBe('executed')
+    })
+
+    it('swaps a pipe and a timeout', async () => {
+      cyre.channel({id: 'upd/pipe', pipe: [schema((p: any) => typeof p === 'number')]})
+      cyre.on('upd/pipe', (p: any) => p)
+      expect((await cyre.call('upd/pipe', 'text')).ok).toBe(false)
+
+      control.update('upd/pipe', {pipe: [schema((p: any) => typeof p === 'string')]})
+      expect((await cyre.call('upd/pipe', 'text')).ok).toBe(true)
+
+      cyre.channel({id: 'upd/timeout', timeout: 500})
+      expect(control.update('upd/timeout', {timeout: 50}).ok).toBe(true)
+      cyre.on('upd/timeout', () => sleep(150))
+      expect((await cyre.call('upd/timeout')).ok).toBe(false)
+    })
+
+    it('refuses id and path changes, unknown channels and invalid patches', async () => {
+      cyre.channel({id: 'upd/fixed', path: 'upd/area'})
+      cyre.on('upd/fixed', (n: number) => n)
+
+      expect(control.update('upd/fixed', {path: 'other/place'}).ok).toBe(false)
+      expect(control.update('upd/fixed', {id: 'upd/renamed'} as any).ok).toBe(false)
+      expect(control.update('upd/missing', {throttle: 10}).ok).toBe(false)
+
+      // a bad value leaves the channel as it was
+      expect(control.update('upd/fixed', {throttle: 'fast'} as any).ok).toBe(false)
+      expect((await cyre.call('upd/fixed', 1)).status).toBe('executed')
+      expect((await cyre.call('upd/fixed', 2)).status).toBe('executed')
+    })
+
+    it('is inert on a handle from before a shutdown', async () => {
+      cyre.channel({id: 'upd/stale'})
+      const old = control
+      await old.shutdown()
+      expect(old.update('upd/stale', {throttle: 10}).ok).toBe(false)
+      const next = Cyre.init()
+      control = next.control!
+    })
+  })
+
   describe('pipe operators', () => {
     it('runs operators in written order', async () => {
       const order: string[] = []
