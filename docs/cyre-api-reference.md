@@ -147,6 +147,10 @@ Pause or resume one timer (an `interval`/`delay` channel) in this node's subtree
 
 With an id: that channel's metrics (`executionCount`, `errorCount`, `hasFastPath`, `hasProtections`, `available`, ...). Without: `{path, channels: [...]}` for every channel of this node.
 
+### `suspend()` · `resume(options?)` · `isSuspended()` (branches)
+
+Put a branch and its sub-branches to sleep. Listeners stop, including ones added later, and timers pause. Calls resolve `skipped` with no error; a `state: true` channel stores the value and answers `ok: true`. The pipe still runs. `resume()` returns `true` when the branch is awake (control or a parent may still hold it); `resume({latest: true})` delivers current values of state channels. `resume(id)` still resumes one timer. Works under any lock.
+
 ## Control handle
 
 Returned once, by the first `Cyre.init()`. Keep it in the app shell.
@@ -160,6 +164,7 @@ Returned once, by the first `Cyre.init()`. Keep it in the app shell.
 | `shutdown({exit?, code?})` | stop Cyre: everything `reset()` does, plus breathing and the timer engine. Ends the Node process only with `exit: true`. Retires this control handle |
 | `forget(id)` | remove any channel, ignoring locks |
 | `listeners(id?, name?)` | the `on()` listeners of one channel (full id), or of all: `{id, channel, name, suspended, suspendedBy, suspend(), resume(), unsubscribe()}`. Ignores locks. `suspended`/`suspendedBy` are a snapshot. A listener cannot lift control's suspend; control's `resume()` leaves a listener that suspended itself asleep unless `{force: true}` |
+| `suspend(path)` | suspend a branch; the branch cannot lift this. `resume(path)` lifts it, `{force: true}` lifts the branch's own too |
 | `pause(id?)` / `resume(id?)` | a timer, schedule task, orchestration or cloud source by id - or, with no id, every user timer (the breathing timer keeps running) |
 | `configure(settings)` | merge new breathing/timing settings at runtime |
 | `onError(fn)` | receive every ERROR/CRITICAL event (handlers, timers, dispatch); returns an unsubscribe function |

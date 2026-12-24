@@ -4,7 +4,7 @@
 import {controlState} from '../context/control-state'
 import {MSG} from '../config/cyre-config'
 import {payloadState} from '../context/payload-state'
-import {subscribers, io} from '../context/state'
+import {subscribers, io, suspension} from '../context/state'
 import type {
   EventHandler,
   ListenerHandle,
@@ -236,7 +236,9 @@ const resumeListener = (
 ): boolean => {
   const before = findListener(channelId, listenerId)
   const after = patchListener(channelId, listenerId, patch)
+  // a suspended branch keeps the listener asleep whatever its own flags say
   if (!before || !after || isSuspended(after)) return false
+  if (suspension.isChannelSuspended(channelId)) return false
   if (options?.latest && isSuspended(before)) deliverLatest(channelId, after)
   return true
 }
@@ -250,6 +252,24 @@ const removeListener = (channelId: string, listenerId: string): boolean => {
       .listeners.filter(listener => listener.id !== listenerId)
   )
   return true
+}
+
+/** a branch suspend or resume changed which channels have active handlers */
+export const refreshListeners = (): void => {
+  for (const {id, listeners, handlers} of subscribers.getAll()) {
+    const expected = suspension.isChannelSuspended(id)
+      ? 0
+      : listeners.filter(listener => !isSuspended(listener)).length
+    if (handlers.length !== expected) storeListeners(id, listeners)
+  }
+}
+
+/** branch resume({latest: true}): current value to a state channel's listeners */
+export const deliverCurrent = (channelId: string): void => {
+  if (!io.get(channelId)?._isState) return
+  for (const listener of subscribers.get(channelId)?.listeners || []) {
+    if (!isSuspended(listener)) deliverLatest(channelId, listener)
+  }
 }
 
 const suspendedBy = (

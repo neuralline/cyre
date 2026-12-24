@@ -160,6 +160,66 @@ let listenerCount = 0
 const isActive = (listener: ListenerRecord): boolean =>
   !listener.selfSuspended && !listener.controlSuspended
 
+// Suspended branches by node path. Each owner holds its own flag, the same
+// rule as for listeners: the branch cannot lift control's suspend.
+export type SuspendOwner = 'self' | 'control'
+
+let suspendedNodes: Record<string, Partial<Record<SuspendOwner, true>>> = {}
+// timers a branch suspend paused - only these are resumed when it wakes
+const heldTimers = new Set<string>()
+
+export const suspension = Object.freeze({
+  /** set or lift one owner's suspend on a branch; true if anything changed */
+  set: (path: string, owner: SuspendOwner, value: boolean): boolean => {
+    const flags = suspendedNodes[path]
+    if ((flags?.[owner] === true) === value) return false
+    const next = {...flags}
+    if (value) next[owner] = true
+    else delete next[owner]
+    if (next.self || next.control) suspendedNodes[path] = next
+    else delete suspendedNodes[path]
+    return true
+  },
+  /** the branch's own flags, not its parents' */
+  flags: (path: string): Partial<Record<SuspendOwner, true>> | undefined =>
+    suspendedNodes[path],
+  /** is this node, or any branch above it, suspended? */
+  isNodeSuspended: (path: string): boolean =>
+    Object.keys(suspendedNodes).some(
+      node => path === node || path.startsWith(`${node}/`)
+    ),
+  /** does this channel id sit inside a suspended branch? */
+  isChannelSuspended: (id: string): boolean => {
+    const nodes = Object.keys(suspendedNodes)
+    if (nodes.length === 0) return false
+    // a registered channel belongs to its path; an id with a listener but
+    // no channel yet is placed by its prefix
+    const channel = ioStore.get(id)
+    const home = channel ? channel.path || '' : id
+    return nodes.some(
+      node => (channel && home === node) || home.startsWith(`${node}/`)
+    )
+  },
+  /** drop a destroyed branch and everything under it */
+  forgetNode: (path: string): void => {
+    for (const node of Object.keys(suspendedNodes)) {
+      if (node === path || node.startsWith(`${path}/`)) delete suspendedNodes[node]
+    }
+  },
+  hold: (timerId: string): void => {
+    heldTimers.add(timerId)
+  },
+  release: (timerId: string): void => {
+    heldTimers.delete(timerId)
+  },
+  releaseAll: (): void => heldTimers.clear(),
+  held: (): string[] => [...heldTimers],
+  clear: (): void => {
+    suspendedNodes = {}
+    heldTimers.clear()
+  }
+})
+
 /**
  * .on() listeners by channel id. set() derives `handlers` (the active ones)
  * from `listeners` into a NEW array: suspending costs one rebuild, dispatch
@@ -174,7 +234,10 @@ export const subscribers = {
     subscriberStore.set(id, {
       id,
       listeners,
-      handlers: listeners.filter(isActive).map(listener => listener.handler)
+      // a suspended branch has no active handlers, late registrations too
+      handlers: suspension.isChannelSuspended(id)
+        ? []
+        : listeners.filter(isActive).map(listener => listener.handler)
     })
   },
   nextListenerId: (id: StateKey): string => `${id}#${++listenerCount}`,

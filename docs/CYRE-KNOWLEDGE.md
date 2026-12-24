@@ -128,6 +128,7 @@ import {useCloud, poll} from 'cyre/cloud'
 | Init (once) | `const {ok, message, cyre, control} = Cyre.init()` |
 | Register | `cyre.channel({id: 'cart/add'})` or an array of configs |
 | Subscribe | `const {unsubscribe} = cyre.on('cart/add', item => …)` |
+| Suspend a branch | `branch.suspend()` · `branch.resume({latest?})`; from control: `control.suspend(path)` · `control.resume(path, {force?})` |
 | Suspend a listener | `const sub = cyre.on(id, fn, {name: 'badge'})` → `sub.suspend()` · `sub.resume({latest?})`; from control: `control.listeners(id, 'badge').forEach(l => l.suspend())` |
 | Call | `const res = await cyre.call('cart/add', item, {timeout: 2000, signal})` |
 | Read | `cyre.get(id)` · `cyre.value(id)` · `cyre.history(id)` · `cyre.has(id)` |

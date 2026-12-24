@@ -1136,6 +1136,199 @@ describe('Cyre v5', () => {
     })
   })
 
+  describe('suspend / resume branches', () => {
+    /** a branch channel with one recording listener */
+    const make = (name = 'dash', config: object = {}) => {
+      const branch = cyre.branch(name)
+      if (!branch) throw new Error('no branch')
+      branch.channel({id: 'x', ...config} as any)
+      const seen: unknown[] = []
+      const sub = branch.on('x', v => {
+        seen.push(v)
+      })
+      return {branch, seen, sub}
+    }
+
+    it('stops delivery, resolves skipped without an error, then resumes', async () => {
+      const {branch, seen} = make()
+      const errors: unknown[] = []
+      control.onError(event => errors.push(event))
+      expect(branch.suspend()).toBe(true)
+      expect(branch.isSuspended()).toBe(true)
+      const response = await branch.call('x', 1)
+      expect(response.status).toBe('skipped')
+      expect(response.ok).toBe(false)
+      expect(errors).toHaveLength(0)
+      expect(branch.resume()).toBe(true)
+      await branch.call('x', 2)
+      expect(seen).toEqual([2])
+    })
+
+    it('keeps listeners and channels added while suspended asleep', async () => {
+      const {branch, seen} = make()
+      branch.suspend()
+      branch.on('x', v => {
+        seen.push(`late:${v}`)
+      })
+      branch.channel({id: 'y'})
+      branch.on('y', v => {
+        seen.push(`y:${v}`)
+      })
+      await branch.call('x', 1)
+      await branch.call('y', 1)
+      expect(seen).toEqual([])
+      branch.resume()
+      await branch.call('x', 2)
+      await branch.call('y', 2)
+      expect(seen).toEqual([2, 'late:2', 'y:2'])
+    })
+
+    it('covers sub-branches but not siblings with a shared prefix', async () => {
+      const {branch} = make()
+      const child = branch.branch('child')
+      if (!child) throw new Error('no child')
+      const seen: string[] = []
+      child.channel({id: 'x'})
+      child.on('x', () => {
+        seen.push('child')
+      })
+      const sibling = make('dashboard')
+      branch.suspend()
+      expect(child.isSuspended()).toBe(true)
+      await child.call('x', 1)
+      await sibling.branch.call('x', 1)
+      expect(seen).toEqual([])
+      expect(sibling.seen).toEqual([1])
+      expect(child.resume()).toBe(false)
+      branch.resume()
+      await child.call('x', 2)
+      expect(seen).toEqual(['child'])
+    })
+
+    it('leaves a listener that suspended itself asleep', async () => {
+      const {branch, seen, sub} = make()
+      sub.suspend!()
+      branch.suspend()
+      branch.resume()
+      await branch.call('x', 1)
+      expect(seen).toEqual([])
+      sub.resume!()
+      await branch.call('x', 2)
+      expect(seen).toEqual([2])
+    })
+
+    it('does not deliver through a listener handle while the branch sleeps', async () => {
+      const {branch, seen, sub} = make('dash', {state: true})
+      await branch.call('x', 1)
+      sub.suspend!()
+      branch.suspend()
+      expect(sub.resume!({latest: true})).toBe(false)
+      expect(seen).toEqual([1])
+    })
+
+    it('stores state while asleep and delivers it with {latest: true}', async () => {
+      const {branch, seen} = make('dash', {state: true})
+      branch.suspend()
+      expect((await branch.call('x', 7)).ok).toBe(true)
+      expect(branch.value('x')).toBe(7)
+      branch.resume({latest: true})
+      await sleep(0)
+      expect(seen).toEqual([7])
+    })
+
+    it('lets only control lift its own suspend', async () => {
+      const {branch, seen} = make()
+      expect(control.suspend('dash')).toBe(true)
+      expect(branch.resume()).toBe(false)
+      await branch.call('x', 1)
+      expect(control.resume('dash')).toBe(true)
+      await branch.call('x', 2)
+      expect(seen).toEqual([2])
+    })
+
+    it('control.resume keeps the branch own suspend unless forced', () => {
+      const {branch} = make()
+      branch.suspend()
+      control.suspend('dash')
+      expect(control.resume('dash')).toBe(false)
+      expect(control.resume('dash', {force: true})).toBe(true)
+      expect(branch.isSuspended()).toBe(false)
+    })
+
+    it('pauses timers and wakes them, including ones armed while asleep', async () => {
+      const {branch, seen} = make('dash', {interval: 15, repeat: true})
+      branch.channel({id: 'late', interval: 15, repeat: true})
+      let late = 0
+      branch.on('late', () => {
+        late++
+      })
+      await branch.call('x', 1)
+      await sleep(50)
+      expect(seen.length).toBeGreaterThan(0)
+      branch.suspend()
+      await branch.call('late', 1)
+      const before = seen.length
+      await sleep(60)
+      expect(seen.length).toBe(before)
+      expect(late).toBe(0)
+      branch.resume()
+      await sleep(60)
+      expect(seen.length).toBeGreaterThan(before)
+      expect(late).toBeGreaterThan(0)
+    })
+
+    it('leaves a timer you paused yourself paused', async () => {
+      const {branch, seen} = make('dash', {interval: 15, repeat: true})
+      await branch.call('x', 1)
+      branch.pause('x')
+      branch.suspend()
+      branch.resume()
+      await sleep(50)
+      expect(seen).toEqual([])
+      branch.resume('x')
+      await sleep(50)
+      expect(seen.length).toBeGreaterThan(0)
+    })
+
+    it('does not let resume(id) or control.resume() start a sleeping timer', async () => {
+      const {branch, seen} = make('dash', {interval: 15, repeat: true})
+      await branch.call('x', 1)
+      branch.suspend()
+      branch.resume('x')
+      control.pause()
+      control.resume()
+      await sleep(50)
+      expect(seen).toEqual([])
+      branch.resume()
+      await sleep(50)
+      expect(seen.length).toBeGreaterThan(0)
+    })
+
+    it('works under a strict lock and is cleared by destroy and reset', async () => {
+      const {branch} = make()
+      branch.lock({strict: true})
+      expect(branch.suspend()).toBe(true)
+      expect(branch.resume()).toBe(true)
+      const other = make('gone')
+      other.branch.suspend()
+      other.branch.destroy()
+      expect(make('gone').branch.isSuspended()).toBe(false)
+      cyre.branch('r') && control.suspend('r')
+      control.reset()
+      expect(make('r').branch.isSuspended()).toBe(false)
+    })
+
+    it('reports suspended listeners in system metrics', () => {
+      const {branch} = make()
+      branch.suspend()
+      expect(control.metrics().stores.suspendedHandlers).toBe(1)
+    })
+
+    it('refuses an unknown branch path', () => {
+      expect(control.suspend('nope')).toBe(false)
+    })
+  })
+
   describe('node pause/resume', () => {
     it('a branch pauses its own timers but not another node\'s', () => {
       const clock = cyre.branch('clock5')

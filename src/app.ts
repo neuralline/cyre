@@ -12,7 +12,15 @@ import type {CyreUserConfig} from './types/system'
 import {MSG} from './config/cyre-config'
 import {subscribe} from './components/cyre-on'
 import TimeKeeper from './components/cyre-timekeeper'
-import {io, subscribers, timeline, callTracker, stores} from './context/state'
+import {
+  io,
+  subscribers,
+  timeline,
+  callTracker,
+  stores,
+  suspension
+} from './context/state'
+import {holdSuspendedTimers} from './components/cyre-suspend'
 import {metricsState, updateBreathingFromMetrics} from './context/metrics-state'
 import {sensor} from './components/sensor'
 import {bufferState} from './context/buffer-state'
@@ -35,7 +43,7 @@ import {operatorState} from './context/operator-state'
     Reactive event manager
     C.Y.R.E ~/`SAYER`/
     Q0.0U0.0A0.0N0.0T0.0U0.0M0 - I0.0N0.0C0.0E0.0P0.0T0.0I0.0O0.0N0.0S0
-    Version 5.0.0 2026 - owned instance, control plane, pipe operators
+    Version 5.2.1 2026 - owned instance, control plane, pipe operators
 
     Intelligent system processes:
     - Adaptive breathing with stress-responsive adjustments
@@ -950,6 +958,7 @@ const forget = (id: string): boolean => {
     // to the new channel.
     TimeKeeper.forget(`debounce-${id}`)
     TimeKeeper.forget(`buffer-${id}`)
+    suspension.release(id)
     bufferState.forget(id)
     // Keep the path engine's index in sync too - otherwise a forgotten
     // channel's id lingers in pathToChannels/the path tree and can still
@@ -1182,6 +1191,7 @@ const clearDomainState = (): void => {
 
   io.clear()
   subscribers.clear()
+  suspension.clear()
   // TimeKeeper.reset() rather than a bare timeline.clear() - it also
   // stops the quartz engine and clears its own internal bookkeeping
   // (execution/precision groups, in-flight dispatch guard, metrics),
@@ -1264,8 +1274,13 @@ const pause = (id?: string): void => {
   if (id) {
     const owner = controlState.ownerOf(id)
     if (owner?.pause) owner.pause(id)
-    else TimeKeeper.pause(id)
+    else {
+      // now the caller's pause: a branch waking up must not lift it
+      suspension.release(id)
+      TimeKeeper.pause(id)
+    }
   } else {
+    suspension.releaseAll()
     TimeKeeper.pause()
     for (const subsystem of controlState.subsystems()) subsystem.pause?.()
   }
@@ -1276,9 +1291,13 @@ const resume = (id?: string): void => {
   if (id) {
     const owner = controlState.ownerOf(id)
     if (owner?.resume) owner.resume(id)
-    else TimeKeeper.resume(id)
+    else if (suspension.isChannelSuspended(id)) {
+      // stays paused until its branch wakes, which then resumes it
+      if (timeline.get(id)?.status === 'paused') suspension.hold(id)
+    } else TimeKeeper.resume(id)
   } else {
     TimeKeeper.resume()
+    holdSuspendedTimers()
     for (const subsystem of controlState.subsystems()) subsystem.resume?.()
   }
   sensor.debug(id || 'system', 'info', 'system-resume')

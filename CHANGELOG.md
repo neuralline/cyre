@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## 5.2.1
 
 ### Added
 
+- **Suspend a whole branch.** `branch.suspend()` / `resume({latest?})` / `isSuspended()`, and
+  `control.suspend(path)` / `control.resume(path, {force?})`. Listeners in the branch and its sub-branches sleep,
+  including ones added later, and timers pause. Calls resolve `skipped`; `state: true` channels store the value. Dispatch cost is unchanged.
+  `control.resume()` now returns a boolean.
 - **`useCloud().on()` takes `{name}`** and is typed to return the full listener handle, like `useCyre`.
 - **Suspend and resume listeners.** `on()` now returns `suspend()`, `resume({latest?})` and `id` next to
   `unsubscribe()`, and takes `{name}`. A suspended listener keeps its registration and its place in `sequential` and
