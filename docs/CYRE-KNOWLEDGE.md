@@ -128,6 +128,7 @@ import {useCloud, poll} from 'cyre/cloud'
 | Init (once) | `const {ok, message, cyre, control} = Cyre.init()` |
 | Register | `cyre.channel({id: 'cart/add'})` or an array of configs |
 | Subscribe | `const {unsubscribe} = cyre.on('cart/add', item => …)` |
+| Suspend a listener | `const sub = cyre.on(id, fn, {name: 'badge'})` → `sub.suspend()` · `sub.resume({latest?})`; from control: `control.listeners(id, 'badge').forEach(l => l.suspend())` |
 | Call | `const res = await cyre.call('cart/add', item, {timeout: 2000, signal})` |
 | Read | `cyre.get(id)` · `cyre.value(id)` · `cyre.history(id)` · `cyre.has(id)` |
 | Chain | handler `return link('cart/updated', next)` or `channel({id, link: 'next'})` |
@@ -189,7 +190,8 @@ Request/response across components: use a channel pair (`panel/get-tab` → `pan
 
 - **Two handlers on one channel run in parallel.** Two stateful togglers on the same channel cancel each other out. One owning handler per stateful channel; extra handlers must be independent leaves.
 - **`forget(id)` removes every handler on the channel**, including other components'. To remove only yours, call the `unsubscribe()` that `on()` returned.
-- **Calling a channel with no subscriber fails** (logged as an error) unless it is a `state: true` channel.
+- **Calling a channel with no subscriber fails** (logged as an error) unless it is a `state: true` channel. If every listener is only suspended, the call is `skipped` instead, with no error.
+- **Suspend listeners that come back, unsubscribe those that don't.** Under a strict lock `on()` is refused, so `unsubscribe()` is final; `suspend()`/`resume()` still work.
 - **Register channels before anything calls them.** Registration order matters even though subscription order does not.
 - **`link()` to an unregistered channel fails** with `error: 'link-target-missing'`; chains stop at 10 hops (`max-chain-depth`).
 - **`cyre.call()` resolving is not the same as success** inside orchestration. An `action` step succeeds even if the call returned `ok:false`; follow it with a `condition` step using `onError: 'abort'`.

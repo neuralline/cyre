@@ -203,6 +203,8 @@ export interface SystemMetricsResult {
     subscribedChannels: number
     /** Total cyre.on() handler functions across all channels */
     handlers: number
+    /** How many of those are suspended */
+    suspendedHandlers: number
     /** Subscribed channel ids with no matching io entry yet */
     orphanedHandlers: number
     /** @deprecated Use subscribedChannels - same value, kept for compatibility */

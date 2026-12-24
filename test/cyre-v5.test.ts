@@ -20,6 +20,7 @@ import {
   useCyre,
   isLink
 } from '../src/index'
+import pkg from '../package.json'
 import type {CyreControl} from '../src/index'
 
 /*
@@ -44,7 +45,319 @@ describe('Cyre v5', () => {
     await fresh()
   })
 
+  describe('suspend / resume listeners', () => {
+    /** channel plus one recording listener per name, in order */
+    const listen = (id: string, names: string[], config: object = {}) => {
+      cyre.channel({id, ...config} as any)
+      const seen: string[] = []
+      const subs = names.map(name =>
+        cyre.on(id, (v: unknown) => {
+          seen.push(`${name}:${v}`)
+        }, {name})
+      )
+      return {seen, subs}
+    }
+    const errors = (): any[] => {
+      const caught: any[] = []
+      control.onError(event => caught.push(event))
+      return caught
+    }
+
+    it('stops and restarts delivery to one listener only', async () => {
+      const {seen, subs} = listen('sus/one', ['a', 'b'])
+      expect(subs[0].suspend!()).toBe(true)
+      await cyre.call('sus/one', 1)
+      expect(subs[0].resume!()).toBe(true)
+      await cyre.call('sus/one', 2)
+      expect(seen).toEqual(['b:1', 'a:2', 'b:2'])
+    })
+
+    it('comes back after a strict lock, where on() is refused', async () => {
+      const {seen, subs} = listen('sus/lock', ['a'])
+      control.lock()
+      expect(cyre.on('sus/lock', () => {}).ok).toBe(false)
+      expect(subs[0].suspend!()).toBe(true)
+      await cyre.call('sus/lock', 1)
+      expect(subs[0].resume!()).toBe(true)
+      await cyre.call('sus/lock', 2)
+      expect(seen).toEqual(['a:2'])
+    })
+
+    it('keeps its place in a sequential and a waterfall channel', async () => {
+      const {seen, subs} = listen('sus/seq', ['a', 'b', 'c'], {dispatch: 'sequential'})
+      subs[0].suspend!()
+      subs[0].resume!()
+      await cyre.call('sus/seq', 1)
+      expect(seen).toEqual(['a:1', 'b:1', 'c:1'])
+
+      cyre.channel({id: 'sus/fall', dispatch: 'waterfall'})
+      const double = cyre.on('sus/fall', (n: number) => n * 2)
+      cyre.on('sus/fall', (n: number) => n + 1)
+      expect((await cyre.call('sus/fall', 5)).payload).toBe(11)
+      double.suspend!()
+      expect((await cyre.call('sus/fall', 5)).payload).toBe(6)
+      double.resume!()
+      expect((await cyre.call('sus/fall', 5)).payload).toBe(11)
+    })
+
+    it('resolves skipped, without an error or a retry, when everyone is suspended', async () => {
+      const caught = errors()
+      const {seen, subs} = listen('sus/all', ['a'], {retry: {attempts: 3}})
+      subs[0].suspend!()
+      const res = await cyre.call('sus/all', 1)
+      expect(res.ok).toBe(false)
+      expect(res.status).toBe('skipped')
+      expect((res.metadata as any)?.attempts).toBeUndefined()
+      expect(seen).toEqual([])
+      expect(caught).toEqual([])
+
+      subs[0].unsubscribe!()
+      expect((await cyre.call('sus/all', 1)).status).toBe('failed')
+    })
+
+    it('does not fail a link() chain that ends at a suspended listener', async () => {
+      const {subs} = listen('sus/tail', ['a'])
+      cyre.channel({id: 'sus/head'})
+      cyre.on('sus/head', () => link('sus/tail', 1))
+      subs[0].suspend!()
+      const res = await cyre.call('sus/head')
+      expect(res.status).not.toBe('failed')
+    })
+
+    it('does not run load for suspended listeners', async () => {
+      let loads = 0
+      cyre.channel({
+        id: 'sus/load',
+        load: () => {
+          loads++
+        }
+      })
+      const sub = cyre.on('sus/load', () => {})
+      sub.suspend!()
+      expect((await cyre.call('sus/load')).status).toBe('skipped')
+      expect(loads).toBe(0)
+    })
+
+    it('lets a listener suspend itself mid-run and finish that run', async () => {
+      let finished = 0
+      cyre.channel({id: 'sus/self'})
+      const sub = cyre.on('sus/self', async () => {
+        sub.suspend!()
+        await sleep(5)
+        finished++
+      })
+      expect((await cyre.call('sus/self')).status).toBe('executed')
+      expect((await cyre.call('sus/self')).status).toBe('skipped')
+      expect(finished).toBe(1)
+    })
+
+    it('stores state values while suspended; latest delivers the current one once', async () => {
+      const {seen, subs} = listen('sus/state', ['a'], {state: true})
+      await cyre.call('sus/state', 1)
+      subs[0].suspend!()
+      expect((await cyre.call('sus/state', 2)).ok).toBe(true)
+      expect(cyre.value('sus/state')).toBe(2)
+
+      subs[0].resume!()
+      expect(seen).toEqual(['a:1'])
+      subs[0].suspend!()
+      subs[0].resume!({latest: true})
+      subs[0].resume!({latest: true}) // already active: no second delivery
+      expect(seen).toEqual(['a:1', 'a:2'])
+    })
+
+    it('contains a handler that throws or rejects on resume({latest})', async () => {
+      const caught = errors()
+      cyre.channel({id: 'sus/boom', state: true})
+      await cyre.call('sus/boom', 1)
+      const sync = cyre.on('sus/boom', () => {
+        throw new Error('sync')
+      })
+      const late = cyre.on('sus/boom', async () => {
+        throw new Error('late')
+      })
+      for (const sub of [sync, late]) {
+        sub.suspend!()
+        expect(sub.resume!({latest: true})).toBe(true)
+      }
+      await sleep(5)
+      expect(caught.length).toBe(2)
+    })
+
+    it('ignores latest on a channel that is not state: true', () => {
+      const {seen, subs} = listen('sus/event', ['a'])
+      subs[0].suspend!()
+      expect(subs[0].resume!({latest: true})).toBe(true)
+      expect(seen).toEqual([])
+    })
+
+    it('control finds listeners by channel and by shared name', async () => {
+      const {seen} = listen('sus/find', ['panel', 'panel', 'log'])
+      const other = listen('sus/other', ['panel'])
+      expect(control.listeners('sus/find').map(l => l.name)).toEqual(['panel', 'panel', 'log'])
+      expect(control.listeners().length).toBe(4)
+      expect(control.listeners(undefined, 'panel').length).toBe(3)
+      expect(control.listeners('sus/none')).toEqual([])
+
+      control.listeners('sus/find', 'panel').forEach(l => l.suspend())
+      await cyre.call('sus/find', 1)
+      await cyre.call('sus/other', 1)
+      expect(seen).toEqual(['log:1'])
+      expect(other.seen).toEqual(['panel:1'])
+
+      control.listeners('sus/find', 'log')[0].unsubscribe()
+      expect(control.listeners('sus/find').length).toBe(2)
+    })
+
+    it('control suspend wins; its resume leaves a self-suspended listener asleep', () => {
+      const {subs} = listen('sus/both', ['a'])
+      const seenBy = () => control.listeners('sus/both')[0]
+
+      seenBy().suspend()
+      expect(subs[0].resume!()).toBe(false)
+      expect(seenBy().suspendedBy).toBe('control')
+
+      subs[0].suspend!()
+      expect(seenBy().suspendedBy).toBe('both')
+      expect(seenBy().resume()).toBe(false)
+      expect(seenBy().suspendedBy).toBe('self')
+      expect(seenBy().resume({force: true})).toBe(true)
+      expect(seenBy().suspended).toBe(false)
+    })
+
+    it('an old handle cannot touch a later registration of the same handler', async () => {
+      let runs = 0
+      const handler = () => {
+        runs++
+      }
+      cyre.channel({id: 'sus/reuse'})
+      const old = cyre.on('sus/reuse', handler)
+      old.unsubscribe!()
+      const next = cyre.on('sus/reuse', handler)
+      expect(next.id).not.toBe(old.id)
+      expect(old.unsubscribe!()).toBe(false)
+      expect(old.suspend!()).toBe(false)
+      expect(old.resume!()).toBe(false)
+      await cyre.call('sus/reuse')
+      expect(runs).toBe(1)
+    })
+
+    it('treats a suspended handler as registered: duplicates, metrics, re-registration', async () => {
+      const handler = () => {}
+      cyre.channel({id: 'sus/dup'})
+      const sub = cyre.on('sus/dup', handler)
+      sub.suspend!()
+      expect(cyre.on('sus/dup', handler).ok).toBe(false)
+      expect(control.metrics().stores.handlers).toBe(1)
+      expect(control.metrics().stores.suspendedHandlers).toBe(1)
+
+      cyre.channel({id: 'sus/dup', throttle: 10})
+      control.update('sus/dup', {throttle: undefined})
+      expect((await cyre.call('sus/dup')).status).toBe('skipped')
+    })
+
+    it('skips a timer channel while suspended and picks it up again', async () => {
+      const {seen, subs} = listen('sus/timer', ['a'], {interval: 10, repeat: true})
+      await cyre.call('sus/timer', 1)
+      subs[0].suspend!()
+      await sleep(50)
+      expect(seen).toEqual([])
+      subs[0].resume!()
+      await sleep(60)
+      expect(seen.length).toBeGreaterThan(0)
+    })
+
+    it('works through branches and useCyre, and refuses an empty name', () => {
+      const branch = cyre.branch('susb')
+      if (!branch) throw new Error('no branch')
+      const hook = useCyre<number>(branch, {id: 'item'})
+      const sub = hook.on(n => n, {name: 'row'})
+      expect(sub.id).toMatch(/^susb\/item#\d+$/)
+      expect(control.listeners('susb/item', 'row').length).toBe(1)
+      sub.suspend!()
+      expect(hook.getStats().subscribed).toBe(true)
+      expect(hook.on(() => 1, {name: ' '}).ok).toBe(false)
+    })
+
+    it('retires listener handles with their control handle', async () => {
+      listen('sus/stale', ['a'])
+      const old = control
+      const [handle] = old.listeners('sus/stale')
+      await fresh()
+      listen('sus/stale', ['a'])
+      expect(old.listeners('sus/stale')).toEqual([])
+      expect(handle.suspend()).toBe(false)
+      expect(control.listeners('sus/stale')[0].suspended).toBe(false)
+    })
+
+    it('keeps suspended listeners out of a race', async () => {
+      cyre.channel({id: 'sus/race', dispatch: 'race'})
+      const fast = cyre.on('sus/race', () => 'fast')
+      cyre.on('sus/race', async () => {
+        await sleep(5)
+        return 'slow'
+      })
+      fast.suspend!()
+      expect((await cyre.call('sus/race')).payload).toBe('slow')
+    })
+
+    it('shapes collectResults by the active listeners', async () => {
+      cyre.channel({id: 'sus/collect', collectResults: 'all'})
+      const a = cyre.on('sus/collect', () => 'a')
+      cyre.on('sus/collect', () => 'b')
+      expect((await cyre.call('sus/collect')).payload).toEqual(['a', 'b'])
+      a.suspend!()
+      expect((await cyre.call('sus/collect')).payload).toBe('b')
+    })
+
+    it('decides who listens when a debounce window fires, not when it opens', async () => {
+      const {seen, subs} = listen('sus/debounce', ['a'], {debounce: 20})
+      const pending = cyre.call('sus/debounce', 1)
+      subs[0].suspend!()
+      expect((await pending).status).toBe('skipped')
+      expect(seen).toEqual([])
+    })
+
+    it('finishes the running dispatch with the listeners it started with', async () => {
+      cyre.channel({id: 'sus/flight', dispatch: 'sequential'})
+      const seen: string[] = []
+      cyre.on('sus/flight', () => {
+        seen.push('first')
+        control.listeners('sus/flight', 'second').forEach(l => l.suspend())
+      })
+      cyre.on('sus/flight', () => {
+        seen.push('second')
+      }, {name: 'second'})
+
+      await cyre.call('sus/flight')
+      await cyre.call('sus/flight')
+      expect(seen).toEqual(['first', 'second', 'first'])
+    })
+
+    it('leaves dead handles after control.unsubscribe() and control.reset()', () => {
+      const {subs} = listen('sus/dead', ['a', 'b'])
+      control.listeners('sus/dead', 'a')[0].unsubscribe()
+      expect(subs[0].resume!()).toBe(false)
+      expect(subs[0].unsubscribe!()).toBe(false)
+
+      control.reset()
+      expect(control.listeners()).toEqual([])
+      expect(subs[1].suspend!()).toBe(false)
+    })
+
+    it('keeps listener listing off the public handles', () => {
+      expect('listeners' in cyre).toBe(false)
+      const branch = cyre.branch('suspub')
+      if (!branch) throw new Error('no branch')
+      expect('listeners' in branch).toBe(false)
+    })
+  })
+
   describe('Cyre.init ownership', () => {
+    it('reports the version package.json publishes', () => {
+      expect(Cyre.version).toBe(pkg.version)
+    })
+
     it('gives control to the first init only', () => {
       const second = Cyre.init({timing: {recuperation: 1}} as any)
       expect(second.ok).toBe(false)
@@ -319,7 +632,7 @@ describe('Cyre v5', () => {
     })
 
     it('refuses id and path changes, unknown channels and invalid patches', async () => {
-      cyre.channel({id: 'upd/fixed', path: 'upd/area'})
+      cyre.channel({id: 'upd/fixed'})
       cyre.on('upd/fixed', (n: number) => n)
 
       expect(control.update('upd/fixed', {path: 'other/place'}).ok).toBe(false)
@@ -330,6 +643,68 @@ describe('Cyre v5', () => {
       expect(control.update('upd/fixed', {throttle: 'fast'} as any).ok).toBe(false)
       expect((await cyre.call('upd/fixed', 1)).status).toBe('executed')
       expect((await cyre.call('upd/fixed', 2)).status).toBe('executed')
+    })
+
+    it('re-times a running interval and keeps its payload', async () => {
+      const seen: string[] = []
+      cyre.channel({id: 'upd/timer', interval: 500, repeat: true})
+      cyre.on('upd/timer', (v: string) => {
+        seen.push(v)
+      })
+      await cyre.call('upd/timer', 'kept')
+
+      control.update('upd/timer', {interval: 10})
+      await sleep(100)
+      expect(seen.length).toBeGreaterThan(2)
+      expect(seen.every(v => v === 'kept')).toBe(true)
+    })
+
+    it('applies a new repeat count to a running timer', async () => {
+      let runs = 0
+      cyre.channel({id: 'upd/repeat', interval: 20, repeat: true})
+      cyre.on('upd/repeat', () => {
+        runs++
+      })
+      await cyre.call('upd/repeat')
+
+      control.update('upd/repeat', {repeat: 2})
+      await sleep(150)
+      expect(runs).toBe(2)
+    })
+
+    it('stops the timer when scheduling is removed or repeat is 0', async () => {
+      let runs = 0
+      for (const [id, patch] of [
+        ['upd/unschedule', {interval: undefined, repeat: undefined}],
+        ['upd/zero', {repeat: 0}]
+      ] as const) {
+        cyre.channel({id, interval: 20, repeat: true})
+        cyre.on(id, () => {
+          runs++
+        })
+        await cyre.call(id)
+        control.update(id, patch)
+      }
+      await sleep(100)
+      expect(runs).toBe(0)
+    })
+
+    it('keeps a paused timer paused when re-timing it', async () => {
+      let runs = 0
+      cyre.channel({id: 'upd/paused', interval: 500, repeat: true})
+      cyre.on('upd/paused', () => {
+        runs++
+      })
+      await cyre.call('upd/paused')
+      control.pause('upd/paused')
+
+      control.update('upd/paused', {interval: 10})
+      await sleep(60)
+      expect(runs).toBe(0)
+
+      control.resume('upd/paused')
+      await sleep(60)
+      expect(runs).toBeGreaterThan(0)
     })
 
     it('is inert on a handle from before a shutdown', async () => {

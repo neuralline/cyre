@@ -5,6 +5,7 @@ import type {
   ActionPayload,
   CyreResponse,
   EventHandler,
+  ListenerOptions,
   SubscriptionResponse
 } from './types/core'
 import type {CyreUserConfig} from './types/system'
@@ -126,7 +127,11 @@ export interface CyreCore {
     userConfig?: CyreUserConfig
   ) => {ok: boolean; payload: number | null; message: string}
   action: (config: IO | IO[]) => {ok: boolean; message: string; payload?: any}
-  on: (id: string, handler: EventHandler) => SubscriptionResponse
+  on: (
+    id: string,
+    handler: EventHandler,
+    options?: ListenerOptions
+  ) => SubscriptionResponse
   call: (
     id: string,
     payload?: ActionPayload,
@@ -1059,6 +1064,39 @@ const WINDOW_FIELDS = ['debounce', 'maxWait', 'buffer', 'block']
 // fields whose change invalidates operator memory (distinct(), detectChanges)
 const OPERATOR_FIELDS = ['pipe', 'schema', 'condition', 'selector', 'transform', 'detectChanges']
 
+// fields a live timer copies when it is armed
+const SCHEDULE_FIELDS = ['interval', 'repeat', 'delay'] as const
+
+/**
+ * A running timer holds its own copy of interval/repeat/delay, so a change
+ * to any of them replaces it. The new timer keeps the callback (and so the
+ * payload) and the paused state, and counts repeats from zero. delay is
+ * applied again only if it changed or the old timer had not fired yet.
+ */
+const rearmSchedule = (before: IO, after: IO): void => {
+  const timer = timeline.get(after.id)
+  if (!timer) return
+  if (SCHEDULE_FIELDS.every(field => before[field] === after[field])) return
+
+  if (!after._hasScheduling || after.repeat === 0) {
+    TimeKeeper.forget(after.id)
+    return
+  }
+
+  const delay =
+    before.delay !== after.delay || !timer.hasExecutedOnce
+      ? after.delay
+      : undefined
+  TimeKeeper.keep(
+    after.interval || 0,
+    async () => timer.callback(),
+    after.repeat || 1,
+    after.id,
+    delay
+  )
+  if (timer.status === 'paused') TimeKeeper.pause(after.id)
+}
+
 /**
  * v5 control.update(id, patch): change a channel's talents in place. Not
  * gated by locks - a lock freezes the shape of the graph, not how an
@@ -1070,8 +1108,10 @@ const updateChannel = (
   patch: Partial<IO>
 ): {ok: boolean; message: string; payload?: any} => {
   try {
+    const before = io.get(id)
     const result = updateChannelConfig(id, patch)
     if (!result.ok) return {ok: false, message: result.message}
+    if (before) rearmSchedule(before, io.get(id) as IO)
 
     const keys = Object.keys(patch)
     if (keys.some(key => WINDOW_FIELDS.includes(key))) {

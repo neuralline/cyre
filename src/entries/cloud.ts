@@ -23,6 +23,8 @@ export type {
   CloudRoute,
   CloudResync
 } from '../types/cloud'
+// the listener types CloudHook.on() takes and returns
+export type {ListenerOptions, ResumeOptions, SubscriptionResponse} from '../types/core'
 export type {
   PollOptions,
   SupabaseLiveOptions,

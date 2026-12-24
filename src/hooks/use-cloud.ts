@@ -297,7 +297,8 @@ export const useCloud = <TPayload = ActionPayload>(
 
     call: (payload?: TPayload) => cyre.call(channelId, payload),
 
-    on: handler => cyre.on(channelId, handler as EventHandler),
+    on: (handler, options) =>
+      cyre.on(channelId, handler as EventHandler, options),
 
     get: () => io.get(channelId),
 

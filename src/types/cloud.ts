@@ -1,7 +1,13 @@
 // src/types/cloud.ts
 // Types for useCloud - live and polled cloud data sources feeding channels
 
-import type {ActionPayload, CyreResponse, IO} from './core'
+import type {
+  ActionPayload,
+  CyreResponse,
+  IO,
+  ListenerOptions,
+  SubscriptionResponse
+} from './core'
 
 /*
 
@@ -140,10 +146,12 @@ export interface CloudHook<TPayload = ActionPayload> {
   statusId: string
   /** Inject a payload into the hook's own channel (e.g. an optimistic update) */
   call: (payload?: TPayload) => Promise<CyreResponse>
-  /** Handle messages arriving on the hook's own channel */
+  /** Handle messages arriving on the hook's own channel. Returns the same
+   *  handle as cyre.on(): suspend(), resume(), unsubscribe(), id */
   on: (
-    handler: (payload: TPayload) => unknown
-  ) => {ok: boolean; message: string; unsubscribe?: () => boolean}
+    handler: (payload: TPayload) => unknown,
+    options?: ListenerOptions
+  ) => SubscriptionResponse
   /** Current channel configuration */
   get: () => IO | undefined
   /** Disconnect the source and remove its channels */

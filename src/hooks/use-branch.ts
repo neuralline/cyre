@@ -92,7 +92,7 @@ export function useBranch(
       path,
       channelCount: channels.length,
       subscriberCount: channels.reduce(
-        (sum, channel) => sum + (subscribers.get(channel.id)?.handlers.length || 0),
+        (sum, channel) => sum + (subscribers.get(channel.id)?.listeners.length || 0),
         0
       ),
       timerCount: channels.filter(channel => timeline.get(channel.id)).length,

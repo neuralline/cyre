@@ -334,14 +334,17 @@ const getSubscriptionStoreStats = () => {
   const subscriberEntries = subscribers.getAll()
   const subscribedChannels = subscriberEntries.length
   const handlers = subscriberEntries.reduce(
-    (sum, entry) => sum + entry.handlers.length,
+    (sum, entry) => sum + entry.listeners.length,
     0
   )
+  const suspendedHandlers =
+    handlers -
+    subscriberEntries.reduce((sum, entry) => sum + entry.handlers.length, 0)
   const orphanedHandlers = subscriberEntries.filter(
     entry => !io.get(entry.id)
   ).length
 
-  return {subscribedChannels, handlers, orphanedHandlers}
+  return {subscribedChannels, handlers, suspendedHandlers, orphanedHandlers}
 }
 
 /**

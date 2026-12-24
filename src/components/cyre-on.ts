@@ -3,10 +3,14 @@
 
 import {controlState} from '../context/control-state'
 import {MSG} from '../config/cyre-config'
+import {payloadState} from '../context/payload-state'
 import {subscribers, io} from '../context/state'
 import type {
   EventHandler,
-  ISubscriber,
+  ListenerHandle,
+  ListenerOptions,
+  ListenerRecord,
+  ResumeOptions,
   SubscriptionResponse,
   IO,
   ExecutionOperator
@@ -22,6 +26,7 @@ import {sensor} from './sensor'
       2. Store handlers independently of action existence
       3. Optimize execution when actions are available
       4. Allow registration in any order
+      5. Suspend / resume a listener without losing its registration
 
 */
 
@@ -35,7 +40,7 @@ type SubscriptionResult = {
   ok: boolean
   message: string
   error?: SubscriptionError
-  subscriber?: ISubscriber
+  channelId?: string
 }
 
 // Fix for determineExecutionOperator in src/components/cyre-on.ts
@@ -106,7 +111,8 @@ const preAnalyzeExecution = (
  */
 const validateSubscriber = (
   id: string,
-  handler: EventHandler
+  handler: EventHandler,
+  name?: string
 ): SubscriptionResult => {
   if (!id || typeof id !== 'string') {
     return {
@@ -130,11 +136,177 @@ const validateSubscriber = (
     }
   }
 
+  if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
+    const message = 'Listener name must be a non-empty string'
+    return {ok: false, message, error: {code: 'INVALID_LISTENER_NAME', message}}
+  }
+
   return {
     ok: true,
     message: MSG.SUBSCRIPTION_SUCCESS_SINGLE,
-    subscriber: {id: id.trim(), handlers: [handler]}
+    channelId: id.trim()
   }
+}
+
+type Suspender = 'selfSuspended' | 'controlSuspended'
+
+const findListener = (
+  channelId: string,
+  listenerId: string
+): ListenerRecord | undefined =>
+  subscribers
+    .get(channelId)
+    ?.listeners.find(listener => listener.id === listenerId)
+
+const isSuspended = (listener: ListenerRecord): boolean =>
+  listener.selfSuspended || listener.controlSuspended
+
+/** Store a channel's listeners and re-optimize its execution strategy */
+const storeListeners = (
+  channelId: string,
+  listeners: ListenerRecord[]
+): void => {
+  listeners.length === 0
+    ? subscribers.forget(channelId)
+    : subscribers.set({id: channelId, listeners})
+  optimizeActionIfExists(channelId)
+}
+
+const patchListener = (
+  channelId: string,
+  listenerId: string,
+  patch: Partial<Record<Suspender, boolean>>
+): ListenerRecord | undefined => {
+  const current = findListener(channelId, listenerId)
+  if (!current) return undefined
+  const next = {...current, ...patch}
+  if (
+    next.selfSuspended === current.selfSuspended &&
+    next.controlSuspended === current.controlSuspended
+  ) {
+    return current
+  }
+  storeListeners(
+    channelId,
+    subscribers
+      .get(channelId)!
+      .listeners.map(listener => (listener === current ? next : listener))
+  )
+  return next
+}
+
+/** resume({latest: true}): run one listener with a state channel's value */
+const deliverLatest = (channelId: string, listener: ListenerRecord): void => {
+  if (!io.get(channelId)?._isState) {
+    sensor.warn(
+      `resume({latest: true}) on ${listener.id} ignored: only a state: true channel holds a current value`
+    )
+    return
+  }
+  const value = payloadState.getReq(channelId)
+  if (value === undefined) return
+  const failed = (error: unknown): void => {
+    sensor.error(
+      channelId,
+      `Listener ${listener.id} failed on resume: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      'cyre-on'
+    )
+  }
+  try {
+    Promise.resolve(listener.handler(value)).catch(failed)
+  } catch (error) {
+    failed(error)
+  }
+}
+
+const suspendListener = (
+  channelId: string,
+  listenerId: string,
+  by: Suspender
+): boolean => patchListener(channelId, listenerId, {[by]: true}) !== undefined
+
+/** true when the listener is active afterwards */
+const resumeListener = (
+  channelId: string,
+  listenerId: string,
+  patch: Partial<Record<Suspender, boolean>>,
+  options?: ResumeOptions
+): boolean => {
+  const before = findListener(channelId, listenerId)
+  const after = patchListener(channelId, listenerId, patch)
+  if (!before || !after || isSuspended(after)) return false
+  if (options?.latest && isSuspended(before)) deliverLatest(channelId, after)
+  return true
+}
+
+const removeListener = (channelId: string, listenerId: string): boolean => {
+  if (!findListener(channelId, listenerId)) return false
+  storeListeners(
+    channelId,
+    subscribers
+      .get(channelId)!
+      .listeners.filter(listener => listener.id !== listenerId)
+  )
+  return true
+}
+
+const suspendedBy = (
+  listener: ListenerRecord
+): ListenerHandle['suspendedBy'] =>
+  listener.selfSuspended && listener.controlSuspended
+    ? 'both'
+    : listener.controlSuspended
+      ? 'control'
+      : listener.selfSuspended
+        ? 'self'
+        : undefined
+
+/**
+ * control.listeners(id?, name?): the listeners of one channel, or of all.
+ * control and the listener each hold their own suspend flag, so control
+ * lifting its suspend does not wake a listener that suspended itself.
+ * @param live - false once the control handle that asked has been retired
+ */
+export const listListeners = (
+  channelId?: string,
+  name?: string,
+  live: () => boolean = () => true
+): ListenerHandle[] => {
+  const entries =
+    channelId === undefined
+      ? subscribers.getAll()
+      : [subscribers.get(channelId)]
+  return entries.flatMap(entry =>
+    !entry
+      ? []
+      : entry.listeners
+          .filter(listener => name === undefined || listener.name === name)
+          .map(listener =>
+            Object.freeze({
+              id: listener.id,
+              channel: entry.id,
+              name: listener.name,
+              suspended: isSuspended(listener),
+              suspendedBy: suspendedBy(listener),
+              suspend: () =>
+                live() &&
+                suspendListener(entry.id, listener.id, 'controlSuspended'),
+              resume: options =>
+                live() &&
+                resumeListener(
+                  entry.id,
+                  listener.id,
+                  options?.force
+                    ? {controlSuspended: false, selfSuspended: false}
+                    : {controlSuspended: false},
+                  options
+                ),
+              unsubscribe: () => live() && removeListener(entry.id, listener.id)
+            } satisfies ListenerHandle)
+          )
+  )
 }
 
 /**
@@ -142,11 +314,12 @@ const validateSubscriber = (
  */
 const addSingleSubscriber = (
   id: string,
-  handler: EventHandler
+  handler: EventHandler,
+  options?: ListenerOptions
 ): SubscriptionResponse => {
   try {
-    const validation = validateSubscriber(id, handler)
-    if (!validation.ok || !validation.subscriber) {
+    const validation = validateSubscriber(id, handler, options?.name)
+    if (!validation.ok || !validation.channelId) {
       sensor.error(validation.error || validation.message)
       return {
         ok: false,
@@ -154,28 +327,40 @@ const addSingleSubscriber = (
       }
     }
 
-    const {subscriber} = validation
+    const {channelId} = validation
 
-    // Get or create handler array for this channel
-    const existingHandlers = subscribers.get(subscriber.id)?.handlers || []
-    const newHandlerCount = existingHandlers.length + 1
+    const existing = subscribers.get(channelId)?.listeners || []
 
-    // Check for duplicate handlers
-
-    if (existingHandlers.includes(handler)) {
+    // Check for duplicate handlers - a suspended one is still registered
+    const duplicate = existing.find(listener => listener.handler === handler)
+    if (duplicate) {
       sensor.warn(
-        `DUPLICATE HANDLER DETECTED: identical handler already registered for channel "${subscriber.id}"`
+        `DUPLICATE HANDLER DETECTED: identical handler already registered for channel "${channelId}"${
+          isSuspended(duplicate) ? ' (suspended - resume it instead)' : ''
+        }`
       )
       return {ok: false, message: 'Duplicate handler registration prevented'}
     }
 
+    const listenerId = subscribers.nextListenerId(channelId)
     subscribers.set({
-      id: subscriber.id,
-      handlers: [...existingHandlers, handler]
+      id: channelId,
+      listeners: [
+        ...existing,
+        {
+          id: listenerId,
+          name: options?.name,
+          handler,
+          selfSuspended: false,
+          controlSuspended: false
+        }
+      ]
     })
+    // the active handlers: what the execution strategy depends on
+    const newHandlerCount = getHandlers(channelId).length
 
     // OPTIMIZATION: Update action configuration if it exists
-    const currentAction = io.get(subscriber.id)
+    const currentAction = io.get(channelId)
     if (currentAction) {
       // PRE-ANALYZE: Determine optimal execution configuration
       const executionConfig = preAnalyzeExecution(
@@ -187,26 +372,25 @@ const addSingleSubscriber = (
       // This used to store a fresh copy (io.set({...currentAction})), which
       // left every reference to the previous record - a timer callback, a
       // call() already past its io.get() - reading a stale object.
-      io.touch(subscriber.id, executionConfig)
-    }
-
-    // Update legacy subscribers map for backward compatibility
-    if (newHandlerCount === 1) {
-      subscribers.set(subscriber)
+      io.touch(channelId, executionConfig)
     }
 
     return {
       ok: true,
       message: MSG.SUBSCRIPTION_SUCCESS_SINGLE,
-      // Previously always undefined - SubscriptionResponse has always had
-      // this field in its type, but nothing ever populated it, so callers
-      // had no supported way to remove a specific handler once cyre.on()
-      // registered it (see removeHandler() below, which this now exposes
-      // directly rather than requiring callers to reach into
-      // ../components/cyre-on internals themselves). Bound to this exact
-      // (id, handler) pair, so calling it only ever removes this one
-      // subscription, not every handler on the channel.
-      unsubscribe: () => removeHandler(subscriber.id, handler),
+      // All bound to this one registration by its listener id, not by the
+      // function: an old handle cannot touch a later on() of the same
+      // handler.
+      id: listenerId,
+      unsubscribe: () => removeListener(channelId, listenerId),
+      suspend: () => suspendListener(channelId, listenerId, 'selfSuspended'),
+      resume: resumeOptions =>
+        resumeListener(
+          channelId,
+          listenerId,
+          {selfSuspended: false},
+          resumeOptions
+        ),
       metadata: {
         handlerCount: newHandlerCount,
         executionOperator: currentAction
@@ -232,13 +416,17 @@ const addSingleSubscriber = (
  * Add multiple subscribers with batch processing
  */
 const addMultipleSubscribers = (
-  subscriptions: Array<{id: string; handler: EventHandler}>
+  subscriptions: Array<{id: string; handler: EventHandler; name?: string}>
 ): SubscriptionResponse => {
   const results: SubscriptionResponse[] = []
 
   try {
     for (const subscription of subscriptions) {
-      const result = addSingleSubscriber(subscription.id, subscription.handler)
+      const result = addSingleSubscriber(
+        subscription.id,
+        subscription.handler,
+        subscription
+      )
       results.push(result)
     }
 
@@ -282,8 +470,12 @@ export const optimizeActionIfExists = (actionId: string): void => {
   }
 }
 
+/** Is anyone registered on this channel, suspended or not? */
+export const hasListeners = (actionId: string): boolean =>
+  subscribers.get(actionId) !== undefined
+
 /**
- * Get handlers for execution (used by dispatch)
+ * Get active handlers for execution (used by dispatch)
  */
 export const getHandlers = (actionId: string): EventHandler[] =>
   subscribers.get(actionId)?.handlers || []
@@ -295,16 +487,10 @@ export const removeHandler = (
   actionId: string,
   handler: EventHandler
 ): boolean => {
-  const existing = subscribers.get(actionId)
-  if (!existing) return false
-  const index = existing.handlers.indexOf(handler)
-  if (index === -1) return false
-  const updated = existing.handlers.filter((_, i) => i !== index)
-  updated.length === 0
-    ? subscribers.forget(actionId)
-    : subscribers.set({id: actionId, handlers: updated})
-  optimizeActionIfExists(actionId)
-  return true
+  const listener = subscribers
+    .get(actionId)
+    ?.listeners.find(entry => entry.handler === handler)
+  return listener ? removeListener(actionId, listener.id) : false
 }
 
 /**
@@ -350,8 +536,11 @@ export const getHandlerStats = (actionId?: string) => {
  * Main subscription function with intelligent routing
  */
 export const subscribe = (
-  idOrSubscriptions: string | Array<{id: string; handler: EventHandler}>,
-  handler?: EventHandler
+  idOrSubscriptions:
+    | string
+    | Array<{id: string; handler: EventHandler; name?: string}>,
+  handler?: EventHandler,
+  options?: ListenerOptions
 ): SubscriptionResponse => {
   // Registration gate: system state plus the lock of the node each
   // channel belongs to (v5 lock tree, context/control-state.ts)
@@ -378,7 +567,7 @@ export const subscribe = (
   if (Array.isArray(idOrSubscriptions)) {
     return addMultipleSubscribers(idOrSubscriptions)
   } else if (typeof idOrSubscriptions === 'string' && handler) {
-    return addSingleSubscriber(idOrSubscriptions, handler)
+    return addSingleSubscriber(idOrSubscriptions, handler, options)
   } else {
     return {
       ok: false,
